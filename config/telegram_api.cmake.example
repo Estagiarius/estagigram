@@ -1,0 +1,7 @@
+# Copie este arquivo para config/telegram_api.local.cmake (ignorado pelo Git)
+# ou exporte ESTAGIGRAM_API_ID e ESTAGIGRAM_API_HASH no ambiente de compilacao.
+# Obtenha suas credenciais oficiais em: https://my.telegram.org
+
+set(ESTAGIGRAM_API_ID "0" CACHE STRING "Telegram API ID (my.telegram.org)")
+set(ESTAGIGRAM_API_HASH "" CACHE STRING "Telegram API Hash (my.telegram.org)")
+option(ESTAGIGRAM_USE_TEST_DC "Conectar ao Telegram Test DC em vez de producao" OFF)

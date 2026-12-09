@@ -1,0 +1,31 @@
+# Build outputs
+build/
+build-*/
+*.o
+*.a
+*.so
+*.bar
+*.log
+
+# External dependencies downloaded during build
+third_party/downloads/
+third_party/td/
+third_party/openssl-*/
+third_party/opus-*/
+third_party/ogg-*/
+third_party/libwebp-*/
+
+# Local Telegram API credentials (never commit)
+config/telegram_api.local.cmake
+
+# Local databases / runtime state
+*.db
+*.db-wal
+*.db-shm
+engine.json
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+*~

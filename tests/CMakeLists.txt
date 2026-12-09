@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.20)
+
+add_executable(test_json_and_framing unit/test_json_and_framing.cpp)
+target_link_libraries(test_json_and_framing PRIVATE estagigram::core)
+add_test(NAME TC_UNIT_JSON_AND_FRAMING COMMAND test_json_and_framing)
+
+add_executable(test_database_and_fts4 unit/test_database_and_fts4.cpp)
+target_link_libraries(test_database_and_fts4 PRIVATE estagigram::core)
+add_test(NAME TC_UNIT_DATABASE_AND_FTS4 COMMAND test_database_and_fts4)
+
+add_executable(test_entities_and_retry unit/test_entities_and_retry.cpp)
+target_link_libraries(test_entities_and_retry PRIVATE estagigram::core)
+add_test(NAME TC_UNIT_ENTITIES_AND_RETRY COMMAND test_entities_and_retry)
+
+add_executable(test_cache_and_codecs unit/test_cache_and_codecs.cpp)
+target_link_libraries(test_cache_and_codecs PRIVATE estagigram::core)
+add_test(NAME TC_UNIT_CACHE_AND_CODECS COMMAND test_cache_and_codecs)
+
+add_executable(test_shortcuts_and_hub unit/test_shortcuts_and_hub.cpp)
+target_link_libraries(test_shortcuts_and_hub PRIVATE estagigram::core)
+add_test(NAME TC_UNIT_SHORTCUTS_AND_HUB COMMAND test_shortcuts_and_hub)
+
+add_executable(test_engine_ipc_e2e integration/test_engine_ipc_e2e.cpp)
+target_link_libraries(test_engine_ipc_e2e PRIVATE estagigram::engine)
+add_test(NAME TC_INT_ENGINE_IPC_E2E COMMAND test_engine_ipc_e2e)

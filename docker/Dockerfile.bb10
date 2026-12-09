@@ -1,0 +1,14 @@
+FROM ghcr.io/zsavajji/bb10-cxx20:latest
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        autoconf \
+        automake \
+        gperf \
+        libssl-dev \
+        libtool \
+        patch \
+        perl \
+        pkg-config \
+        zlib1g-dev && \
+    rm -rf /var/lib/apt/lists/*

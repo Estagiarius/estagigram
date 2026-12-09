@@ -1,0 +1,9 @@
+#pragma once
+
+namespace estagigram::core {
+
+inline constexpr const char* kSchemaSql = R"ESTAGIGRAM_SQL(
+@ESTAGIGRAM_RAW_SCHEMA_SQL@
+)ESTAGIGRAM_SQL";
+
+} // namespace estagigram::core

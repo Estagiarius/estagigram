@@ -1,5 +1,6 @@
 import bb.cascades 1.4
 import bb.cascades.pickers 1.0
+import QtQuick 1.0
 
 Page {
     id: convPage
@@ -88,6 +89,59 @@ Page {
                 fromChatId: convPage.chatId
                 msgId: convPage.selectedMsg.msg_id ? convPage.selectedMsg.msg_id : 0
                 onCloseRequested: { forwardSheet.close() }
+            }
+        },
+        Connections {
+            target: messageModel
+            onMessageAppended: {
+                msgList.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default)
+            }
+        },
+        Connections {
+            target: keyFilter
+            onScrollTopRequested: {
+                if (keyFilter.currentScreen === "conversation") {
+                    messageModel.loadOlder()
+                    msgList.scrollToPosition(ScrollPosition.Beginning, ScrollAnimation.Default)
+                }
+            }
+            onScrollBottomRequested: {
+                if (keyFilter.currentScreen === "conversation") {
+                    msgList.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default)
+                }
+            }
+            onReplyRequested: {
+                if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
+                    msgList.triggerReply(selectedMsg)
+                }
+            }
+            onEditRequested: {
+                if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
+                    msgList.triggerEdit(selectedMsg)
+                }
+            }
+            onForwardRequested: {
+                if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
+                    msgList.triggerForward(selectedMsg)
+                }
+            }
+            onDeleteRequested: {
+                if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
+                    msgList.triggerDelete(selectedMsg, false)
+                }
+            }
+            onSendMessageRequested: {
+                if (keyFilter.currentScreen === "conversation") {
+                    submitComposer()
+                }
+            }
+            onCancelOrBlurRequested: {
+                if (keyFilter.currentScreen === "conversation") {
+                    replyToMsgId = 0
+                    editingMsgId = 0
+                    replyBannerText = ""
+                    composerField.loseFocus()
+                }
             }
         }
     ]
@@ -369,61 +423,6 @@ Page {
                 text: "Enviar"
                 preferredWidth: 110
                 onClicked: { submitComposer() }
-            }
-        }
-    }
-
-    Connections {
-        target: messageModel
-        onMessageAppended: {
-            msgList.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default)
-        }
-    }
-
-    Connections {
-        target: keyFilter
-        onScrollTopRequested: {
-            if (keyFilter.currentScreen === "conversation") {
-                messageModel.loadOlder()
-                msgList.scrollToPosition(ScrollPosition.Beginning, ScrollAnimation.Default)
-            }
-        }
-        onScrollBottomRequested: {
-            if (keyFilter.currentScreen === "conversation") {
-                msgList.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default)
-            }
-        }
-        onReplyRequested: {
-            if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
-                msgList.triggerReply(selectedMsg)
-            }
-        }
-        onEditRequested: {
-            if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
-                msgList.triggerEdit(selectedMsg)
-            }
-        }
-        onForwardRequested: {
-            if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
-                msgList.triggerForward(selectedMsg)
-            }
-        }
-        onDeleteRequested: {
-            if (keyFilter.currentScreen === "conversation" && selectedMsg && selectedMsg.msg_id) {
-                msgList.triggerDelete(selectedMsg, false)
-            }
-        }
-        onSendMessageRequested: {
-            if (keyFilter.currentScreen === "conversation") {
-                submitComposer()
-            }
-        }
-        onCancelOrBlurRequested: {
-            if (keyFilter.currentScreen === "conversation") {
-                replyToMsgId = 0
-                editingMsgId = 0
-                replyBannerText = ""
-                composerField.loseFocus()
             }
         }
     }

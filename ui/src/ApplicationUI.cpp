@@ -14,6 +14,9 @@
 
 #include <bb/cascades/AbstractPane>
 #include <bb/cascades/Application>
+#include <bb/cascades/Container>
+#include <bb/cascades/Label>
+#include <bb/cascades/Page>
 #include <bb/cascades/QmlDocument>
 #include <bb/cascades/SceneCover>
 #include <bb/data/JsonDataAccess>
@@ -21,6 +24,11 @@
 #include <bb/system/CardDoneMessage>
 #include <bb/system/InvokeManager>
 
+#include <QDeclarativeError>
+#include <QDir>
+#include <QFile>
+#include <QList>
+#include <QTextStream>
 #include <QUrl>
 
 using namespace bb::cascades;
@@ -92,6 +100,27 @@ void ApplicationUI::loadScene(const QString& qmlAsset, bool installCover)
     qml->setContextProperty("keyFilter", m_keys);
 
     AbstractPane* root = qml->createRootObject<AbstractPane>();
+    if (!root || qml->hasErrors()) {
+        QString errText = "Erro ao carregar " + qmlAsset + ":\n";
+        QList<QDeclarativeError> errs = qml->errors();
+        for (int i = 0; i < errs.size(); ++i) {
+            errText += errs.at(i).toString() + "\n";
+        }
+        QDir().mkpath(QDir::homePath() + "/logs");
+        QFile logFile(QDir::homePath() + "/logs/ui.log");
+        if (logFile.open(QIODevice::Append | QIODevice::Text)) {
+            QTextStream ts(&logFile);
+            ts << errText << "\n";
+            logFile.close();
+        }
+        Page* fallback = Page::create();
+        Container* box = Container::create().top(24.0f).left(24.0f).right(24.0f);
+        Label* lbl = Label::create(errText).multiline(true);
+        box->add(lbl);
+        fallback->setContent(box);
+        m_app->setScene(fallback);
+        return;
+    }
     m_app->setScene(root);
 
     if (installCover) {

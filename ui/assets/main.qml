@@ -1,4 +1,5 @@
 import bb.cascades 1.4
+import QtQuick 1.0
 
 NavigationPane {
     id: rootNav
@@ -44,34 +45,32 @@ NavigationPane {
         keyFilter.currentScreen = (authCtrl.state === "ready") ? "chat_list" : "other"
     }
 
-    Connections {
-        target: authCtrl
-        onStateChanged: {
-            if (authCtrl.state === "ready") {
-                keyFilter.currentScreen = "chat_list"
-                chatModel.refreshFromEngine()
-            } else if (authCtrl.state === "closed" ||
-                       authCtrl.state === "wait_phone" ||
-                       authCtrl.state === "wait_api_credentials") {
-                rootNav.navigateTo(homePage)
-                keyFilter.currentScreen = "other"
-            }
-        }
-    }
-
-    Connections {
-        target: appUI
-        onOpenChatRequested: {
-            var ch = chatModel.findChatById(chatId)
-            var title = ch.title ? ch.title : ("Chat " + chatId)
-            openConversation(chatId, title)
-        }
-        onShareSheetRequested: {
-            shareSheet.open()
-        }
-    }
-
     attachedObjects: [
+        Connections {
+            target: authCtrl
+            onStateChanged: {
+                if (authCtrl.state === "ready") {
+                    keyFilter.currentScreen = "chat_list"
+                    chatModel.refreshFromEngine()
+                } else if (authCtrl.state === "closed" ||
+                           authCtrl.state === "wait_phone" ||
+                           authCtrl.state === "wait_api_credentials") {
+                    rootNav.navigateTo(homePage)
+                    keyFilter.currentScreen = "other"
+                }
+            }
+        },
+        Connections {
+            target: appUI
+            onOpenChatRequested: {
+                var ch = chatModel.findChatById(chatId)
+                var title = ch.title ? ch.title : ("Chat " + chatId)
+                openConversation(chatId, title)
+            }
+            onShareSheetRequested: {
+                shareSheet.open()
+            }
+        },
         ComponentDefinition {
             id: conversationDef
             source: "asset:///ConversationPage.qml"

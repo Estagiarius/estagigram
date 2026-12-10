@@ -1,4 +1,5 @@
 import bb.cascades 1.4
+import QtQuick 1.0
 
 Container {
     signal chatSelected(variant chatId, string chatTitle)
@@ -170,35 +171,37 @@ Container {
         }
     }
 
-    Connections {
-        target: keyFilter
-        onScrollTopRequested: {
-            if (keyFilter.currentScreen === "chat_list") {
-                chatsList.scrollToPosition(ScrollPosition.Beginning, ScrollAnimation.Default)
+    attachedObjects: [
+        Connections {
+            target: keyFilter
+            onScrollTopRequested: {
+                if (keyFilter.currentScreen === "chat_list") {
+                    chatsList.scrollToPosition(ScrollPosition.Beginning, ScrollAnimation.Default)
+                }
             }
-        }
-        onScrollBottomRequested: {
-            if (keyFilter.currentScreen === "chat_list") {
-                chatsList.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default)
+            onScrollBottomRequested: {
+                if (keyFilter.currentScreen === "chat_list") {
+                    chatsList.scrollToPosition(ScrollPosition.End, ScrollAnimation.Default)
+                }
             }
-        }
-        onSearchRequested: {
-            if (keyFilter.currentScreen === "chat_list") {
-                searchRequested()
+            onSearchRequested: {
+                if (keyFilter.currentScreen === "chat_list") {
+                    searchRequested()
+                }
             }
-        }
-        onNextFolderRequested: {
-            if (keyFilter.currentScreen === "chat_list") {
-                chatModel.cycleNextFolder()
+            onNextFolderRequested: {
+                if (keyFilter.currentScreen === "chat_list") {
+                    chatModel.cycleNextFolder()
+                }
             }
-        }
-        onOpenSelectedChatRequested: {
-            if (keyFilter.currentScreen === "chat_list") {
-                var item = chatModel.chatAt(cursorIndex)
-                if (item && item.chat_id) {
-                    chatSelected(item.chat_id, item.title)
+            onOpenSelectedChatRequested: {
+                if (keyFilter.currentScreen === "chat_list") {
+                    var item = chatModel.chatAt(cursorIndex)
+                    if (item && item.chat_id) {
+                        chatSelected(item.chat_id, item.title)
+                    }
                 }
             }
         }
-    }
+    ]
 }

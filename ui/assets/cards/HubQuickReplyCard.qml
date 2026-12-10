@@ -1,4 +1,5 @@
 import bb.cascades 1.4
+import QtQuick 1.0
 
 Page {
     id: replyCard
@@ -72,12 +73,14 @@ Page {
         }
     }
 
-    Connections {
-        target: keyFilter
-        onSendMessageRequested: {
-            if (keyFilter.currentScreen === "quick_reply") {
-                appUI.sendQuickReply(appUI.cardChatId, replyField.text)
+    attachedObjects: [
+        Connections {
+            target: keyFilter
+            onSendMessageRequested: {
+                if (keyFilter.currentScreen === "quick_reply") {
+                    appUI.sendQuickReply(appUI.cardChatId, replyField.text)
+                }
             }
         }
-    }
+    ]
 }

@@ -532,10 +532,14 @@ void MediaController::cancelVoiceRecord()
 void MediaController::sendAttachment(qint64 chatId, const QString& filePath, const QString& caption)
 {
     if (!m_ipc || !m_ipc->isConnected() || filePath.isEmpty()) return;
+    QString cleanPath = filePath;
+    if (cleanPath.startsWith("file://")) {
+        cleanPath = cleanPath.mid(7);
+    }
     QVariantMap p;
     p["chat_id"] = chatId;
     p["text"] = caption.trimmed();
-    p["media_local_path"] = filePath;
+    p["media_local_path"] = cleanPath;
     m_ipc->sendCommand("messages.send", p);
 }
 

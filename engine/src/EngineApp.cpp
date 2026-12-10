@@ -18,6 +18,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -780,8 +781,41 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
             media_path = ogg_path;
         } else if (!req_media.empty()) {
             action_type = "send_media";
-            media_path = req_media;
-            ctype = detectContentTypeForPath(media_path);
+            std::string src_path = req_media;
+            if (src_path.compare(0, 7, "file://") == 0) {
+                src_path = src_path.substr(7);
+            }
+            ctype = detectContentTypeForPath(src_path);
+            std::string ext;
+            auto dot = src_path.find_last_of('.');
+            auto slash = src_path.find_last_of('/');
+            if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
+                ext = src_path.substr(dot);
+            }
+            std::error_code ec;
+            std::string files_dir = opts_.data_dir + "/files";
+            std::filesystem::create_directories(files_dir, ec);
+            std::string staged_path = files_dir + "/out_" + uuid + ext;
+            std::ifstream in(src_path, std::ios::binary);
+            if (in.is_open()) {
+                std::ofstream out(staged_path, std::ios::binary | std::ios::trunc);
+                if (out.is_open()) {
+                    out << in.rdbuf();
+                    out.flush();
+                    if (out.good()) {
+                        media_path = staged_path;
+                        std::fprintf(stderr, "[estagigramd] staged media %s -> %s\n",
+                                     src_path.c_str(), staged_path.c_str());
+                    } else {
+                        media_path = src_path;
+                    }
+                } else {
+                    media_path = src_path;
+                }
+            } else {
+                std::fprintf(stderr, "[estagigramd] failed to open media source: %s\n", src_path.c_str());
+                media_path = src_path;
+            }
         }
 
         auto fmt = core::EntityFormatter::parseMarkdown(raw_text);
@@ -1507,12 +1541,32 @@ void EngineApp::handleBackendUpdate(const core::Json& u) {
         return;
     }
 
+    if (type == "updateMessageSendFailed") {
+        std::int64_t cid = u.getInt("chat_id");
+        std::string uuid = u.getString("client_uuid");
+        int code = static_cast<int>(u.getInt("error_code", 400));
+        std::string emsg = u.getString("error_message", "SEND_FAILED");
+        std::fprintf(stderr, "[estagigramd] updateMessageSendFailed chat=%lld uuid=%s code=%d msg=%s\n",
+                     static_cast<long long>(cid), uuid.c_str(), code, emsg.c_str());
+        if (!uuid.empty()) {
+            db_.reconcileLocalMessage(cid, uuid, 0, core::SendState::Failed);
+            if (outbox_) {
+                core::OutboxItem dummy;
+                dummy.client_uuid = uuid;
+                outbox_->markAttemptFailed(dummy, static_cast<std::int64_t>(std::time(nullptr)), emsg);
+            }
+        }
+        return;
+    }
+
     if (type == "error") {
         int code = static_cast<int>(u.getInt("code"));
         std::string extra = u.getString("@extra");
         std::string msg = u.getString("message");
         int retry_after = static_cast<int>(u.getInt("retry_after_sec", 0));
         std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+        std::fprintf(stderr, "[estagigramd] TDLib error code=%d extra=%s msg=%s\n",
+                     code, extra.c_str(), msg.c_str());
 
         bool is_auth_err = (extra.compare(0, 5, "auth:") == 0) ||
                            (msg.find("API_ID") != std::string::npos) ||

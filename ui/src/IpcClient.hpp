@@ -10,12 +10,11 @@
 #include <QByteArray>
 #include <QMap>
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QTcpSocket>
 #include <QTimer>
 #include <QVariantMap>
-
-namespace bb { namespace system { class InvokeManager; } }
 
 class IpcClient : public QObject {
     Q_OBJECT
@@ -52,11 +51,11 @@ private:
     int m_nextId;
     QString m_helloId;
     QString m_token;
-    bb::system::InvokeManager* m_invoke;
+    QProcess* m_engineProcess;
 
     void writeFrame(const QVariantMap& obj);
     void processJsonMessage(const QVariantMap& msg);
-    void invokeHeadlessStart();
+    void startChildEngine();
 };
 
 #endif

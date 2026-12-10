@@ -39,7 +39,7 @@ docker run --rm \
         cp /src/build/bb10/engine-build/engine/estagigramd /src/build/bb10/engine/estagigramd
         /opt/bb10-toolchain/bin/arm-unknown-nto-qnx6.5.0eabi-strip --strip-unneeded /src/build/bb10/engine/estagigramd || true
 
-        echo "=== [2/2] Cross-compilando libestagigram.so (Cascades / Qt 4.8 armle-v7) ==="
+        echo "=== [2/2] Cross-compilando estagigram (Cascades / Qt 4.8 armle-v7) ==="
         cmake -S /src -B /src/build/bb10/ui-build \
             -DCMAKE_TOOLCHAIN_FILE=/opt/bb10-toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release \
@@ -48,8 +48,8 @@ docker run --rm \
             -DESTAGIGRAM_BUILD_UI=ON \
             -DESTAGIGRAM_BUILD_TESTS=OFF
         cmake --build /src/build/bb10/ui-build --parallel "$(nproc)"
-        cp /src/build/bb10/ui-build/ui/libestagigram.so /src/build/bb10/ui/libestagigram.so
-        /opt/bb10-toolchain/bin/arm-unknown-nto-qnx6.5.0eabi-strip --strip-unneeded /src/build/bb10/ui/libestagigram.so || true
+        cp /src/build/bb10/ui-build/ui/estagigram /src/build/bb10/ui/estagigram
+        /opt/bb10-toolchain/bin/arm-unknown-nto-qnx6.5.0eabi-strip --strip-unneeded /src/build/bb10/ui/estagigram || true
     '
 
-ls -lh "${ROOT}/build/bb10/engine/estagigramd" "${ROOT}/build/bb10/ui/libestagigram.so"
+ls -lh "${ROOT}/build/bb10/engine/estagigramd" "${ROOT}/build/bb10/ui/estagigram"

@@ -3,7 +3,7 @@
     <id>com.estagiarius.estagigram</id>
     <name>Estagigram</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>1</buildId>
+    <buildId>2</buildId>
     <description>Cliente nativo de Telegram em Cascades para BlackBerry Q5 com integracao BlackBerry Hub e Resposta Rapida.</description>
     <author>Estagiarius</author>
 
@@ -15,56 +15,14 @@
 
     <configuration name="Device-Release">
         <platformArchitecture>armle-v7</platformArchitecture>
-        <asset entryPointId="Estagigram" path="build/bb10/ui/libestagigram.so" entry="true" type="Qnx/Elf">libestagigram.so</asset>
-        <asset entryPointId="EstagigramService" path="build/bb10/engine/estagigramd" type="Qnx/Elf">estagigramd</asset>
+        <asset entryPointId="Estagigram" path="build/bb10/ui/estagigram" entry="true" type="Qnx/Elf">estagigram</asset>
+        <!-- Daemon TDLib lancado como processo filho da UI (herda limite normal de RAM sem trava headless de 30 MiB) -->
+        <asset path="build/bb10/engine/estagigramd" type="Qnx/Elf">estagigramd</asset>
     </configuration>
 
     <entryPoint id="Estagigram">
         <name>Estagigram</name>
-        <entryPointType>Qnx/Cascades</entryPointType>
     </entryPoint>
-
-    <entryPoint id="EstagigramService">
-        <name>Estagigram Service</name>
-        <entryPointType>Qnx/Elf</entryPointType>
-        <permission system="true">_sys_run_headless</permission>
-        <permission system="true">_sys_headless_nostop</permission>
-        <permission system="true">_sys_headless_xlarge</permission>
-    </entryPoint>
-
-    <!-- Servico Headless: inicializacao, timer economico e acoes silenciosas do Hub -->
-    <invoke-target id="com.estagiarius.estagigram.service">
-        <invoke-target-type>application.headless</invoke-target-type>
-        <invoke-target-name>Estagigram Service</invoke-target-name>
-        <entry-point-id>EstagigramService</entry-point-id>
-        <filter>
-            <action>com.estagiarius.estagigram.START</action>
-            <mime-type>*</mime-type>
-            <property var="uris" value="data://local"/>
-        </filter>
-        <filter>
-            <action>bb.action.system.STARTED</action>
-            <mime-type>application/vnd.blackberry.system.event.STARTED</mime-type>
-            <property var="uris" value="data://local"/>
-        </filter>
-        <filter>
-            <action>bb.action.system.TIMER_FIRED</action>
-            <mime-type>*</mime-type>
-            <property var="uris" value="data://local"/>
-        </filter>
-        <filter>
-            <action>com.estagiarius.estagigram.MARKREAD</action>
-            <action>com.estagiarius.estagigram.MARKUNREAD</action>
-            <action>bb.action.DELETE</action>
-            <mime-type>application/vnd.estagiarius.estagigram.chat</mime-type>
-            <property var="uris" value="data://,pim:"/>
-        </filter>
-        <filter>
-            <action>bb.action.MARKPRIORREAD</action>
-            <mime-type>*</mime-type>
-            <property var="uris" value="data://,pim:"/>
-        </filter>
-    </invoke-target>
 
     <!-- Aplicacao Principal: abertura direta de chats, links t.me e Share -->
     <invoke-target id="com.estagiarius.estagigram">
@@ -164,8 +122,7 @@
     <permission>access_pimdomain_contacts</permission>
     <permission>access_pimdomain_messages</permission>
     <permission>access_wifi_public</permission>
-    <permission system="true">_sys_run_headless</permission>
-    <permission system="true">_sys_headless_nostop</permission>
-    <permission system="true">_sys_headless_xlarge</permission>
     <permission system="true">_sys_access_pim_unified</permission>
+    <env var="LD_LIBRARY_PATH" value="app/native/lib:/usr/lib/qt4/lib"/>
+    <env var="CASCADES_THEME" value="dark?primaryColor=0x24A1DE&amp;primaryBase=0x1B79A7"/>
 </qnx>

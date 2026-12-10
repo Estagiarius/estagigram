@@ -48,8 +48,12 @@ void initRotatedLog(const std::string& data_dir) {
 } // namespace
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    bool child_mode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::string(argv[i]) == "--child") {
+            child_mode = true;
+        }
+    }
 
     const char* home_env = std::getenv("HOME");
     std::string home = (home_env && *home_env) ? home_env : ".";
@@ -70,7 +74,7 @@ int main(int argc, char** argv) {
     initRotatedLog(data_dir);
 #endif
 
-    // Handshake BPS Navigator imediato (< 6s no BB10) antes de abrir SQLite/TDLib
+    // Em modo headless, inicia handshake BPS Navigator (< 6s); em modo --child, a UI gerencia o ciclo de vida.
     estagigram::engine::BpsNavigatorQnx navigator;
     std::unique_ptr<estagigram::engine::ITelegramBackend> tg =
 #ifdef ESTAGIGRAM_ENABLE_TDLIB
@@ -89,11 +93,13 @@ int main(int argc, char** argv) {
     estagigram::engine::EngineApp app(std::move(tg), std::move(hub));
     g_app = &app;
 
-    navigator.start(
-        [&app]() { app.requestStop(); },
-        [&app](const estagigram::engine::InvokeActionEvent& ev) { app.handleInvokeAction(ev); },
-        [&app](const std::string& net) { app.handleNetworkChange(net); }
-    );
+    if (!child_mode) {
+        navigator.start(
+            [&app]() { app.requestStop(); },
+            [&app](const estagigram::engine::InvokeActionEvent& ev) { app.handleInvokeAction(ev); },
+            [&app](const std::string& net) { app.handleNetworkChange(net); }
+        );
+    }
 
     std::signal(SIGTERM, signalHandler);
     std::signal(SIGINT, signalHandler);
@@ -109,14 +115,15 @@ int main(int argc, char** argv) {
     std::string err;
     if (!app.start(opts, &err)) {
         std::fprintf(stderr, "[estagigramd] startup failed: %s\n", err.c_str());
-        navigator.stop();
+        if (!child_mode) navigator.stop();
         return 1;
     }
 
-    std::fprintf(stderr, "[estagigramd] listening on 127.0.0.1:%d\n", app.ipcPort());
+    std::fprintf(stderr, "[estagigramd] listening on 127.0.0.1:%d (child=%d)\n",
+                 app.ipcPort(), child_mode ? 1 : 0);
     app.waitUntilStopped();
     app.stop();
-    navigator.stop();
+    if (!child_mode) navigator.stop();
     g_app = nullptr;
     return 0;
 }

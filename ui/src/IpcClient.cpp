@@ -7,12 +7,15 @@
 #include "IpcClient.hpp"
 
 #include <bb/data/JsonDataAccess>
-#include <bb/system/InvokeManager>
-#include <bb/system/InvokeRequest>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
+#include <QStringList>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 IpcClient::IpcClient(const QString& role, QObject* parent)
     : QObject(parent)
@@ -22,7 +25,7 @@ IpcClient::IpcClient(const QString& role, QObject* parent)
     , m_authenticated(false)
     , m_startInvoked(false)
     , m_nextId(1)
-    , m_invoke(new bb::system::InvokeManager(this))
+    , m_engineProcess(NULL)
 {
     m_retryTimer->setInterval(600);
     m_retryTimer->setSingleShot(true);
@@ -39,6 +42,13 @@ IpcClient::~IpcClient()
     if (m_socket->state() != QAbstractSocket::UnconnectedState) {
         m_socket->abort();
     }
+    if (m_engineProcess && m_engineProcess->state() != QProcess::NotRunning) {
+        m_engineProcess->terminate();
+        if (!m_engineProcess->waitForFinished(500)) {
+            m_engineProcess->kill();
+            m_engineProcess->waitForFinished(200);
+        }
+    }
 }
 
 void IpcClient::startConnection()
@@ -46,15 +56,35 @@ void IpcClient::startConnection()
     onTryConnect();
 }
 
-void IpcClient::invokeHeadlessStart()
+void IpcClient::startChildEngine()
 {
-    if (m_startInvoked) return;
+    if (m_engineProcess && m_engineProcess->state() != QProcess::NotRunning) {
+        return;
+    }
+    if (m_startInvoked && m_engineProcess) {
+        return;
+    }
     m_startInvoked = true;
-    bb::system::InvokeRequest req;
-    req.setTarget("com.estagiarius.estagigram.service");
-    req.setAction("com.estagiarius.estagigram.START");
-    req.setUri(QUrl("data://local"));
-    m_invoke->invoke(req);
+
+    // Impede heranca de FDs internos do Cascades/GPU/Screen pelo processo filho no BB10
+    for (int fd = 3; fd < 256; ++fd) {
+        int flags = ::fcntl(fd, F_GETFD);
+        if (flags >= 0 && !(flags & FD_CLOEXEC)) {
+            ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        }
+    }
+
+    QString exePath = QCoreApplication::applicationDirPath() + "/estagigramd";
+    if (!QFile::exists(exePath)) {
+        exePath = "app/native/estagigramd";
+    }
+
+    if (!m_engineProcess) {
+        m_engineProcess = new QProcess(this);
+    }
+    QStringList args;
+    args << "--child";
+    m_engineProcess->start(exePath, args);
 }
 
 void IpcClient::onTryConnect()
@@ -70,7 +100,7 @@ void IpcClient::onTryConnect()
     }
     QFile f(descPath);
     if (!f.open(QIODevice::ReadOnly)) {
-        invokeHeadlessStart();
+        startChildEngine();
         m_retryTimer->start();
         return;
     }
@@ -81,6 +111,7 @@ void IpcClient::onTryConnect()
     bb::data::JsonDataAccess jda;
     QVariant parsed = jda.loadFromBuffer(raw);
     if (jda.hasError() || parsed.type() != QVariant::Map) {
+        startChildEngine();
         m_retryTimer->start();
         return;
     }
@@ -90,6 +121,7 @@ void IpcClient::onTryConnect()
     m_token = m.value("token").toString();
     QString host = m.value("host", "127.0.0.1").toString();
     if (port <= 0 || m_token.isEmpty()) {
+        startChildEngine();
         m_retryTimer->start();
         return;
     }
@@ -125,7 +157,7 @@ void IpcClient::onSocketDisconnected()
 void IpcClient::onSocketError()
 {
     if (m_socket->state() != QAbstractSocket::ConnectedState) {
-        invokeHeadlessStart();
+        startChildEngine();
         m_retryTimer->start();
     }
 }

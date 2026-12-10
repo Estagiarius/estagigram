@@ -14,9 +14,7 @@ set(UI_MOC_HEADERS
 
 qt4_wrap_cpp(UI_MOC_SOURCES ${UI_MOC_HEADERS})
 
-set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)
-
-add_library(estagigram SHARED
+add_executable(estagigram
     src/main.cpp
     src/IpcClient.cpp
     src/LocalDbReader.cpp
@@ -28,12 +26,6 @@ add_library(estagigram SHARED
     ../core/src/Mp4Probe.cpp
     ../core/src/ShortcutRouter.cpp
     ${UI_MOC_SOURCES}
-)
-
-set_target_properties(estagigram PROPERTIES
-    PREFIX "lib"
-    SUFFIX ".so"
-    LINK_FLAGS "-Wl,-Bsymbolic"
 )
 
 target_include_directories(estagigram PRIVATE

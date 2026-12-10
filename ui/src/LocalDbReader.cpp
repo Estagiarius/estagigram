@@ -119,7 +119,9 @@ QVariantList LocalDbReader::loadCachedMessages(qint64 chatId, int limit)
         "reply_preview_text, forward_from_name, is_edited, send_state, media_file_id, media_local_path, "
         "media_thumb_path, media_mime, media_file_name, media_size_bytes, media_duration_sec, "
         "web_preview_url, web_preview_title, web_preview_desc, created_at "
-        "FROM messages WHERE chat_id = :cid ORDER BY created_at DESC, ABS(msg_id) DESC LIMIT :lim;"
+        "FROM messages WHERE chat_id = :cid "
+        "ORDER BY (CASE WHEN msg_id <= 0 THEN 1 ELSE 0 END) DESC, "
+        "(CASE WHEN msg_id > 0 THEN msg_id ELSE created_at END) DESC, msg_id ASC LIMIT :lim;"
     );
     q.bindValue(":cid", chatId);
     q.bindValue(":lim", limit);

@@ -8,6 +8,24 @@
 #include "IpcClient.hpp"
 #include "LocalDbReader.hpp"
 
+#include <algorithm>
+
+namespace {
+bool messageChronoLess(const QVariantMap& a, const QVariantMap& b)
+{
+    qint64 aid = a.value("msg_id").toLongLong();
+    qint64 bid = b.value("msg_id").toLongLong();
+    bool aLocal = (aid <= 0);
+    bool bLocal = (bid <= 0);
+    if (aLocal != bLocal) return !aLocal; // servidor (msg_id > 0) sempre antes de pendentes locais
+    if (!aLocal) return aid < bid;        // ordem estrita do servidor Telegram
+    qint64 at = a.value("created_at").toLongLong();
+    qint64 bt = b.value("created_at").toLongLong();
+    if (at != bt) return at < bt;
+    return aid > bid; // -1 foi enviado antes de -2
+}
+}
+
 MessageListModel::MessageListModel(IpcClient* ipc, LocalDbReader* db, QObject* parent)
     : bb::cascades::DataModel(parent)
     , m_ipc(ipc)
@@ -171,45 +189,64 @@ void MessageListModel::onEvent(const QString& eventName, const QVariantMap& payl
         }
         if (existingPos >= 0) {
             m_messages[existingPos] = payload;
-            QVariantList idx;
-            idx.append(existingPos);
-            emit itemUpdated(idx);
+            bool leftOk = (existingPos == 0) || !messageChronoLess(payload, m_messages.at(existingPos - 1));
+            bool rightOk = (existingPos + 1 >= m_messages.size()) || !messageChronoLess(m_messages.at(existingPos + 1), payload);
+            if (leftOk && rightOk) {
+                QVariantList idx;
+                idx.append(existingPos);
+                emit itemUpdated(idx);
+                return;
+            }
+            m_messages.removeAt(existingPos);
+            QVariantList remIdx;
+            remIdx.append(existingPos);
+            emit itemRemoved(remIdx);
+
+            QList<QVariantMap>::iterator it = std::lower_bound(m_messages.begin(), m_messages.end(), payload, messageChronoLess);
+            int newPos = static_cast<int>(it - m_messages.begin());
+            m_messages.insert(newPos, payload);
+            QVariantList addIdx;
+            addIdx.append(newPos);
+            emit itemAdded(addIdx);
             return;
         }
-        m_messages.append(payload);
+        QList<QVariantMap>::iterator it = std::lower_bound(m_messages.begin(), m_messages.end(), payload, messageChronoLess);
+        int insertPos = static_cast<int>(it - m_messages.begin());
+        bool appendedAtEnd = (insertPos == m_messages.size());
+        m_messages.insert(insertPos, payload);
         QVariantList idx;
-        idx.append(m_messages.size() - 1);
+        idx.append(insertPos);
         emit itemAdded(idx);
         emit countChanged();
-        emit messageAppended();
+        if (appendedAtEnd) {
+            emit messageAppended();
+        }
     } else if (eventName == "messages.history_updated") {
         m_loadingOlder = false;
         emit loadingOlderChanged(false);
         QVariantList incoming = payload.value("messages").toList();
         if (incoming.isEmpty()) return;
 
-        bool prepended = false;
         for (int k = 0; k < incoming.size(); ++k) {
             QVariantMap item = incoming.at(k).toMap();
             qint64 mid = item.value("msg_id").toLongLong();
-            int existing = indexOfMessageId(mid);
+            QString uuid = item.value("client_uuid").toString();
+            int existing = (mid != 0) ? indexOfMessageId(mid) : -1;
+            if (existing < 0 && !uuid.isEmpty()) {
+                for (int i = 0; i < m_messages.size(); ++i) {
+                    if (m_messages.at(i).value("client_uuid").toString() == uuid) {
+                        existing = i;
+                        break;
+                    }
+                }
+            }
             if (existing >= 0) {
                 m_messages[existing] = item;
-            } else if (!m_messages.isEmpty() && mid > 0 && m_messages.first().value("msg_id").toLongLong() > mid) {
-                // Inserido ordenadamente por msg_id
-                int insertPos = 0;
-                while (insertPos < m_messages.size()) {
-                    qint64 curId = m_messages.at(insertPos).value("msg_id").toLongLong();
-                    if (curId <= 0 || curId > mid) break;
-                    ++insertPos;
-                }
-                m_messages.insert(insertPos, item);
-                prepended = true;
             } else {
                 m_messages.append(item);
             }
         }
-        Q_UNUSED(prepended);
+        std::sort(m_messages.begin(), m_messages.end(), messageChronoLess);
         emit itemsChanged(bb::cascades::DataModelChangeType::Init);
         emit countChanged();
     } else if (eventName == "message.updated") {
@@ -220,9 +257,25 @@ void MessageListModel::onEvent(const QString& eventName, const QVariantMap& payl
             qint64 curMid = m_messages.at(i).value("msg_id").toLongLong();
             if ((!uuid.isEmpty() && curUuid == uuid) || (mid > 0 && curMid == mid)) {
                 m_messages[i] = payload;
-                QVariantList idx;
-                idx.append(i);
-                emit itemUpdated(idx);
+                bool leftOk = (i == 0) || !messageChronoLess(payload, m_messages.at(i - 1));
+                bool rightOk = (i + 1 >= m_messages.size()) || !messageChronoLess(m_messages.at(i + 1), payload);
+                if (leftOk && rightOk) {
+                    QVariantList idx;
+                    idx.append(i);
+                    emit itemUpdated(idx);
+                    return;
+                }
+                m_messages.removeAt(i);
+                QVariantList remIdx;
+                remIdx.append(i);
+                emit itemRemoved(remIdx);
+
+                QList<QVariantMap>::iterator it = std::lower_bound(m_messages.begin(), m_messages.end(), payload, messageChronoLess);
+                int newPos = static_cast<int>(it - m_messages.begin());
+                m_messages.insert(newPos, payload);
+                QVariantList addIdx;
+                addIdx.append(newPos);
+                emit itemAdded(addIdx);
                 return;
             }
         }
@@ -257,14 +310,23 @@ void MessageListModel::onResponse(const QString& reqId, bool ok, const QVariantM
         for (int i = 0; i < arr.size(); ++i) {
             m_messages.append(arr.at(i).toMap());
         }
+        std::sort(m_messages.begin(), m_messages.end(), messageChronoLess);
         emit itemsChanged(bb::cascades::DataModelChangeType::Init);
         emit countChanged();
     } else if (reqId == m_olderReqId) {
         QVariantList arr = result.value("messages").toList();
         if (!arr.isEmpty()) {
-            for (int i = arr.size() - 1; i >= 0; --i) {
-                m_messages.prepend(arr.at(i).toMap());
+            for (int i = 0; i < arr.size(); ++i) {
+                QVariantMap item = arr.at(i).toMap();
+                qint64 mid = item.value("msg_id").toLongLong();
+                int existing = (mid != 0) ? indexOfMessageId(mid) : -1;
+                if (existing >= 0) {
+                    m_messages[existing] = item;
+                } else {
+                    m_messages.append(item);
+                }
             }
+            std::sort(m_messages.begin(), m_messages.end(), messageChronoLess);
             emit itemsChanged(bb::cascades::DataModelChangeType::Init);
             emit countChanged();
         }

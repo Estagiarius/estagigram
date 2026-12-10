@@ -789,7 +789,9 @@ std::vector<Message> Database::listMessages(std::int64_t chat_id, std::int64_t b
             "media_file_id, media_local_path, media_thumb_path, media_mime, media_file_name, media_size_bytes, "
             "media_duration_sec, media_width, media_height, voice_waveform_json, web_preview_url, web_preview_title, "
             "web_preview_desc, web_preview_thumb, created_at, edited_at "
-            "FROM messages WHERE chat_id = ?1 ORDER BY created_at DESC, ABS(msg_id) DESC LIMIT ?2;";
+            "FROM messages WHERE chat_id = ?1 "
+            "ORDER BY (CASE WHEN msg_id <= 0 THEN 1 ELSE 0 END) DESC, "
+            "(CASE WHEN msg_id > 0 THEN msg_id ELSE created_at END) DESC, msg_id ASC LIMIT ?2;";
         if (sqlite3_prepare_v2(db_, sql, -1, st.addr(), nullptr) != SQLITE_OK) return out;
         sqlite3_bind_int64(st.get(), 1, chat_id);
         sqlite3_bind_int(st.get(), 2, limit);

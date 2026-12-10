@@ -20,6 +20,10 @@ add_executable(test_shortcuts_and_hub unit/test_shortcuts_and_hub.cpp)
 target_link_libraries(test_shortcuts_and_hub PRIVATE estagigram::core)
 add_test(NAME TC_UNIT_SHORTCUTS_AND_HUB COMMAND test_shortcuts_and_hub)
 
+add_executable(test_tdlib_translator unit/test_tdlib_translator.cpp)
+target_link_libraries(test_tdlib_translator PRIVATE estagigram::engine)
+add_test(NAME TC_UNIT_TDLIB_TRANSLATOR COMMAND test_tdlib_translator)
+
 add_executable(test_engine_ipc_e2e integration/test_engine_ipc_e2e.cpp)
 target_link_libraries(test_engine_ipc_e2e PRIVATE estagigram::engine)
 add_test(NAME TC_INT_ENGINE_IPC_E2E COMMAND test_engine_ipc_e2e)

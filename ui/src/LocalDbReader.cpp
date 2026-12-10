@@ -116,7 +116,8 @@ QVariantList LocalDbReader::loadCachedMessages(qint64 chatId, int limit)
     QSqlQuery q(m_db);
     q.prepare(
         "SELECT chat_id, msg_id, sender_name, is_outgoing, content_type, text_plain, reply_to_msg_id, "
-        "reply_preview_text, forward_from_name, is_edited, send_state, media_local_path, media_duration_sec, "
+        "reply_preview_text, forward_from_name, is_edited, send_state, media_file_id, media_local_path, "
+        "media_thumb_path, media_mime, media_file_name, media_size_bytes, media_duration_sec, "
         "web_preview_url, web_preview_title, web_preview_desc, created_at "
         "FROM messages WHERE chat_id = :cid ORDER BY created_at DESC, ABS(msg_id) DESC LIMIT :lim;"
     );
@@ -139,12 +140,17 @@ QVariantList LocalDbReader::loadCachedMessages(qint64 chatId, int limit)
         m["forward_from_name"] = q.value(8);
         m["is_edited"] = (q.value(9).toInt() != 0);
         m["send_state"] = q.value(10);
-        m["media_local_path"] = q.value(11);
-        m["media_duration_sec"] = q.value(12);
-        m["web_preview_url"] = q.value(13);
-        m["web_preview_title"] = q.value(14);
-        m["web_preview_desc"] = q.value(15);
-        m["created_at"] = q.value(16);
+        m["media_file_id"] = q.value(11);
+        m["media_local_path"] = q.value(12);
+        m["media_thumb_path"] = q.value(13);
+        m["media_mime"] = q.value(14);
+        m["media_file_name"] = q.value(15);
+        m["media_size_bytes"] = q.value(16);
+        m["media_duration_sec"] = q.value(17);
+        m["web_preview_url"] = q.value(18);
+        m["web_preview_title"] = q.value(19);
+        m["web_preview_desc"] = q.value(20);
+        m["created_at"] = q.value(21);
         rev.append(m);
     }
     for (int i = rev.size() - 1; i >= 0; --i) {

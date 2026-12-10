@@ -3,6 +3,7 @@ import bb.cascades 1.4
 Page {
     id: searchPage
     property variant chatId: 0
+    signal chatSelected(variant chatId, string chatTitle)
 
     titleBar: TitleBar {
         title: chatId !== 0 ? "Buscar na Conversa" : "Busca Global e Local"
@@ -39,21 +40,34 @@ Page {
         }
 
         Label {
-            text: "Resultados Locais (FTS4): " + searchCtrl.localMessages.length +
-                  " msgs | Globais: " + searchCtrl.globalChats.length
-            topMargin: 10
+            text: "Locais: " + (searchCtrl.localChats.length + searchCtrl.localMessages.length) +
+                  " | Globais: " + searchCtrl.globalChats.length
+            topMargin: 8
+            bottomMargin: 6
             textStyle.fontSize: FontSize.Small
             opacity: 0.75
         }
 
-        ScrollView {
+        ListView {
+            id: searchList
+            dataModel: searchCtrl.resultsModel
             layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-            Container {
-                id: resultsBox
-                topPadding: 8
-                Label {
-                    text: "Use a barra acima para localizar chats locais, historico offline ou canais publicos."
-                    multiline: true
+
+            listItemComponents: [
+                ListItemComponent {
+                    type: ""
+                    StandardListItem {
+                        title: ListItemData.title
+                        description: ListItemData.subtitle
+                        status: ListItemData.badge
+                    }
+                }
+            ]
+
+            onTriggered: {
+                var item = searchCtrl.resultsModel.data(indexPath)
+                if (item && item.chat_id) {
+                    chatSelected(item.chat_id, item.title)
                 }
             }
         }

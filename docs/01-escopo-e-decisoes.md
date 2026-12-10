@@ -25,7 +25,7 @@ Com base na Especificação de Requisitos de Software (ERS) e nas definições a
 
 ### ADR-001 — Motor Telegram: TDLib em Processo Daemon Separado (`estagigramd`)
 - **Contexto:** O SDK oficial do BB10 fornece Qt 4.8 com ABI C++ antiga (Dinkumware `libcpp.so` / GCC 4.6–4.8), incompatível com C++17/20 exigido pela **TDLib** (*Telegram Database Library*), além de enviar OpenSSL 1.0.x obsoleto no sistema. Por outro lado, o usuário solicitou fidelidade máxima aos clientes modernos do Telegram.
-- **Decisão:** Adotar a **TDLib** compilada em **C++20** (`LLVM libc++` estática) dentro de um processo *headless* dedicado (`estagigramd`), completamente isolado do processo de interface Cascades (`libestagigram.so`). A comunicação ocorre via socket loopback (`127.0.0.1`) com protocolo JSON e leitura compartilhada do banco SQLite (`WAL`).
+- **Decisão:** Adotar a **TDLib `v1.8.71`** compilada em **C++20** (`LLVM libc++` estática) com **OpenSSL `3.5.7`** dentro de um processo *headless* dedicado (`estagigramd`), completamente isolado do processo de interface Cascades (`libestagigram.so`). A comunicação ocorre via socket loopback (`127.0.0.1`) com protocolo JSON e leitura compartilhada do banco SQLite (`WAL`).
 - **Alternativas Avaliadas:**
   1. *Implementação MTProto 2.0 própria em C++03/11:* Menor consumo de RAM, porém alto risco de bugs criptográficos, custo proibitivo para cobrir todo o esquema TL moderno (pastas, respostas, edição, prévias, proxies, busca global) e menor fidelidade ao comportamento atual do Telegram.
   2. *TDLib embarcada no processo da UI via wrapper C:* Mistura duas bibliotecas padrão C++ (`libc++` e `libcpp.so`) no mesmo espaço de endereçamento e mata a conexão quando o app é fechado.
@@ -58,10 +58,13 @@ Com base na Especificação de Requisitos de Software (ERS) e nas definições a
   4. Ações silenciosas (`MARKREAD`, `MARKUNREAD`, `MARKPRIORREAD`, `DELETE`) roteiam diretamente para o `invoke-target` headless sem abrir janela de UI.
 - **Consequências:** Experiência nativa equivalente aos aplicativos oficiais do BB10 (WhatsApp/BBM clássicos): notificações no Hub, LED do Q5, marcar como lida no Hub sincroniza com o Telegram e responder rapidamente direto com o teclado físico QWERTY sem perder o contexto do Hub.
 
-### ADR-005 — Gestão Externa de Credenciais API Telegram e Segurança Local
-- **Contexto:** A API do Telegram exige `api_id` e `api_hash` registrados pelo desenvolvedor, os quais não devem ser expostos em código-fonte público aberto.
-- **Decisão:** Externalizar `ESTAGIGRAM_API_ID` e `ESTAGIGRAM_API_HASH` (variáveis de ambiente no build ou arquivo local `config/telegram_api.local.cmake` listado no `.gitignore`), incluindo flag `ESTAGIGRAM_USE_TEST_DC` para testes automatizados isolados no ambiente `Test DC` do Telegram. Dados de sessão da TDLib (`auth_key`) e banco local permanecem restritos ao diretório privado `data/` do sandbox da aplicação.
-- **Consequências:** Repositório seguro para publicação open-source; desenvolvedores conseguem compilar facilmente com suas próprias chaves.
+### ADR-005 — Gestão Híbrida de Credenciais API Telegram (`Caminho B` + `Caminho A`) e Segurança Local
+- **Contexto:** A API do Telegram exige `api_id` e `api_hash` registrados pelo desenvolvedor, os quais não devem ser expostos em código-fonte público aberto nem distribuídos hardcoded no `.bar` genérico.
+- **Decisão:** Adotar o **modelo híbrido (Caminho B padrão + Caminho A opcional)**:
+  1. **Caminho B (Padrão no `.bar` distribuído):** Sem credenciais embutidas no binário, `estagigramd` inicia no estado `wait_api_credentials`. Na primeira abertura, a `LoginPage` solicita uma única vez o `api_id` e `api_hash` do usuário (obtidos em `https://my.telegram.org/apps`) via `auth.set_api_credentials` e os grava atomicamente em `data/telegram_api.json` dentro do sandbox com permissão `0600`, seguindo imediatamente para o fluxo normal de telefone → código → 2FA.
+  2. **Caminho A (Build local opcional):** Se o desenvolvedor configurar `ESTAGIGRAM_API_ID` / `ESTAGIGRAM_API_HASH` via variáveis de ambiente ou arquivo `config/telegram_api.local.cmake` (ignorado pelo Git), as chaves embutidas têm precedência sobre `telegram_api.json` e a tela inicial pula direto para a entrada do telefone.
+  3. **Ambiente e Sandbox:** A flag `ESTAGIGRAM_USE_TEST_DC` permanece disponível para testes no `Test DC`, e dados de sessão da TDLib (`auth_key`), credenciais (`telegram_api.json`) e banco local permanecem restritos ao diretório privado `data/` do sandbox da aplicação.
+- **Consequências:** Repositório 100% seguro para publicação open-source; o mesmo `.bar` final pode ser testado por qualquer usuário no Q5 sem recompilação enquanto preserva conveniência para builds locais privados.
 
 ### ADR-006 — Licenciamento Open-Source (MPL-2.0)
 - **Contexto:** O repositório já contém o arquivo [LICENSE](../LICENSE) com a **Mozilla Public License Version 2.0 (MPL-2.0)** e o usuário pediu para usar uma licença open-source adequada.

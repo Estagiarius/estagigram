@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <sys/stat.h>
 #include <thread>
 
 using namespace estagigram::core;
@@ -27,15 +28,63 @@ int main() {
     assert(app.start(opts, &err) && err.empty());
     assert(app.ipcPort() > 0);
 
-    // 1. Conexao IPC autenticada UI + Hub Card
+    // 1. Conexao IPC autenticada UI + token invalido rejeitado (TC-UNIT-SEC-01)
     IpcClientSync ui;
     assert(ui.connectAndAuth("127.0.0.1", app.ipcPort(), app.ipcToken(), "ui"));
 
-    // Conexao com token invalido deve falhar (TC-UNIT-SEC-01)
     IpcClientSync intruder;
     assert(!intruder.connectAndAuth("127.0.0.1", app.ipcPort(), "token-falso", "ui"));
 
-    // 2. Fluxo de Login + 2FA via MockTelegramBackend
+    // 2. Caminho B: estado inicial wait_api_credentials, validacoes e persistencia 0600
+    auto st0 = ui.call("auth.get_state");
+    assert(st0 && st0->get("result").getString("state") == "wait_api_credentials");
+    assert(!st0->get("result").getBool("has_api_credentials"));
+    assert(!st0->get("result").getBool("api_credentials_embedded"));
+
+    Json bad_phone = Json::object();
+    bad_phone["phone"] = "+5511999990000";
+    auto r_nogo = ui.call("auth.set_phone", bad_phone);
+    assert(r_nogo && !r_nogo->getBool("ok")); // Deve recusar antes de ter API ID/Hash
+
+    Json bad_creds = Json::object();
+    bad_creds["api_id"] = "abc";
+    bad_creds["api_hash"] = "short";
+    auto r_badc = ui.call("auth.set_api_credentials", bad_creds);
+    assert(r_badc && !r_badc->getBool("ok"));
+
+    Json good_creds = Json::object();
+    good_creds["api_id"] = 987654;
+    good_creds["api_hash"] = "0123456789abcdef0123456789abcdef";
+    good_creds["use_test_dc"] = true;
+    auto r_goodc = ui.call("auth.set_api_credentials", good_creds);
+    assert(r_goodc && r_goodc->getBool("ok"));
+    assert(r_goodc->get("result").getBool("saved"));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto st_wp = ui.call("auth.get_state");
+    assert(st_wp && st_wp->get("result").getString("state") == "wait_phone");
+    assert(st_wp->get("result").getBool("has_api_credentials"));
+    assert(st_wp->get("result").getInt("api_id") == 987654);
+    assert(!st_wp->get("result").contains("api_hash")); // Segredo nunca exposto no IPC
+
+    struct stat sb {};
+    std::string api_file = (tmp_dir / "telegram_api.json").string();
+    assert(::stat(api_file.c_str(), &sb) == 0);
+    assert((sb.st_mode & 0777) == 0600);
+
+    // API_ID_INVALID simulado retorna usuario para wait_api_credentials
+    Json inv_phone = Json::object();
+    inv_phone["phone"] = "+000invalid";
+    assert(ui.call("auth.set_phone", inv_phone)->getBool("ok"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto st_retry = ui.call("auth.get_state");
+    assert(st_retry && st_retry->get("result").getString("state") == "wait_api_credentials");
+
+    // Reconfigura e conclui Login + 2FA
+    good_creds["use_test_dc"] = false;
+    assert(ui.call("auth.set_api_credentials", good_creds)->getBool("ok"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
     Json p_phone = Json::object();
     p_phone["phone"] = "+5511999990000"; // gatilho de 2FA no mock
     auto r1 = ui.call("auth.set_phone", p_phone);
@@ -81,7 +130,7 @@ int main() {
     const auto& last_msg = hist->get("result").get("messages").asArray().back();
     assert(last_msg.getString("send_state") == "read");
 
-    // 5. Edicao + busca local FTS4 + busca global
+    // 5. Edicao + busca local FTS4 + download sob demanda
     std::int64_t mid = last_msg.getInt("msg_id");
     Json edit_p = Json::object();
     edit_p["chat_id"] = static_cast<std::int64_t>(1001);
@@ -93,6 +142,11 @@ int main() {
     search_p["query"] = "pesquisaalvo";
     auto sres = ui.call("search.local", search_p);
     assert(sres && sres->get("result").get("messages").asArray().size() == 1);
+
+    Json dl_p = Json::object();
+    dl_p["file_id"] = static_cast<std::int64_t>(4242);
+    auto dl_res = ui.call("media.download", dl_p);
+    assert(dl_res && dl_res->getBool("ok") && dl_res->get("result").getBool("requested"));
 
     // 6. Modo offline + fila outbox + reconexao
     Json net_off = Json::object();
@@ -127,7 +181,6 @@ int main() {
     auto qr_resp = card.call("hub.quick_reply", qr_p);
     assert(qr_resp && qr_resp->getBool("ok"));
 
-    // Chat 1003 deve ter sido marcado como lido
     Json get_p = Json::object();
     get_p["chat_id"] = static_cast<std::int64_t>(1003);
     auto ch1003 = card.call("chats.get", get_p);
@@ -144,6 +197,24 @@ int main() {
     card.disconnect();
     ui.disconnect();
     app.stop();
+
+    // 9. Reinicia EngineApp e confirma persistencia automatica de telegram_api.json + clear_api_credentials
+    EngineApp app2(createMockTelegramBackend(), createMockHubBackend());
+    assert(app2.start(opts, &err) && err.empty());
+    IpcClientSync ui2;
+    assert(ui2.connectAndAuth("127.0.0.1", app2.ipcPort(), app2.ipcToken(), "ui"));
+    auto st_persist = ui2.call("auth.get_state");
+    assert(st_persist && st_persist->get("result").getString("state") == "wait_phone");
+    assert(st_persist->get("result").getInt("api_id") == 987654);
+
+    auto clr = ui2.call("auth.clear_api_credentials");
+    assert(clr && clr->getBool("ok"));
+    assert(!std::filesystem::exists(tmp_dir / "telegram_api.json"));
+    auto st_cleared = ui2.call("auth.get_state");
+    assert(st_cleared && st_cleared->get("result").getString("state") == "wait_api_credentials");
+
+    ui2.disconnect();
+    app2.stop();
     std::filesystem::remove_all(tmp_dir);
     std::printf("test_engine_ipc_e2e: OK\n");
     return 0;

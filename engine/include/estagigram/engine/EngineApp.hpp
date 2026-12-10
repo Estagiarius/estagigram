@@ -30,6 +30,7 @@ struct EngineOptions {
     int api_id{0};
     std::string api_hash{};
     bool use_test_dc{false};
+    bool api_credentials_embedded{false};
     int requested_ipc_port{0};
     bool enable_hub{true};
 };
@@ -69,6 +70,7 @@ private:
 
     std::string token_{};
     std::string descriptor_path_{};
+    std::string api_config_path_{};
     std::string auth_state_{"wait_phone"};
     std::string auth_hint_{};
     std::string network_state_{"ready"};
@@ -84,6 +86,9 @@ private:
     void dispatchOutboxItem(const core::OutboxItem& item);
     void syncChatToHub(const core::Chat& chat, bool notify);
     void notifyPowerMode(core::PowerMode mode);
+    void loadRuntimeApiCredentials();
+    bool saveRuntimeApiCredentials(int api_id, const std::string& api_hash, bool use_test_dc);
+    void ensureChatExistsForMessage(std::int64_t chat_id);
 };
 
 } // namespace estagigram::engine

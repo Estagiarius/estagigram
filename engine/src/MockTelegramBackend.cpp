@@ -24,7 +24,11 @@ public:
         cfg_ = cfg;
         on_update_ = std::move(on_update);
         running_ = true;
-        emitAuthState("wait_phone", "");
+        if (cfg_.api_id <= 0 || cfg_.api_hash.empty()) {
+            emitAuthState("wait_api_credentials", "");
+        } else {
+            emitAuthState("wait_phone", "");
+        }
         return true;
     }
 
@@ -47,8 +51,30 @@ public:
         if (!running_) return;
 
         std::string type = req.getString("@type");
+        if (type == "configureApiCredentials") {
+            cfg_.api_id = static_cast<int>(req.getInt("api_id", 0));
+            cfg_.api_hash = req.getString("api_hash");
+            cfg_.use_test_dc = req.getBool("use_test_dc", cfg_.use_test_dc);
+            if (!logged_in_) {
+                if (cfg_.api_id > 0 && !cfg_.api_hash.empty()) {
+                    emitAuthState("wait_phone", "");
+                } else {
+                    emitAuthState("wait_api_credentials", "");
+                }
+            }
+            return;
+        }
         if (type == "setAuthenticationPhoneNumber") {
             phone_ = req.getString("phone_number");
+            if (phone_ == "+000invalid") {
+                core::Json err = core::Json::object();
+                err["@type"] = "error";
+                err["code"] = 400;
+                err["message"] = "API_ID_INVALID";
+                err["@extra"] = "auth:set_phone";
+                emit(err);
+                return;
+            }
             emitAuthState("wait_code", "");
             return;
         }
@@ -59,7 +85,7 @@ public:
                 err["@type"] = "error";
                 err["code"] = 400;
                 err["message"] = "PHONE_CODE_INVALID";
-                err["@extra"] = req.get("@extra");
+                err["@extra"] = req.contains("@extra") ? req.get("@extra") : core::Json("auth:check_code");
                 emit(err);
                 return;
             }
@@ -77,7 +103,7 @@ public:
                 err["@type"] = "error";
                 err["code"] = 400;
                 err["message"] = "PASSWORD_HASH_INVALID";
-                err["@extra"] = req.get("@extra");
+                err["@extra"] = req.contains("@extra") ? req.get("@extra") : core::Json("auth:check_password");
                 emit(err);
                 return;
             }
@@ -185,6 +211,19 @@ public:
             }
             res["items"] = std::move(arr);
             emit(res);
+            return;
+        }
+        if (type == "downloadFile") {
+            std::int64_t fid = req.getInt("file_id");
+            if (fid > 0) {
+                core::Json ev = core::Json::object();
+                ev["@type"] = "updateFileReady";
+                ev["file_id"] = fid;
+                ev["local_path"] = cfg_.files_dir + "/file_" + std::to_string(fid) + ".jpg";
+                ev["size_bytes"] = static_cast<std::int64_t>(2048);
+                ev["targets"] = core::Json::array();
+                emit(ev);
+            }
             return;
         }
         if (type == "testProxy") {

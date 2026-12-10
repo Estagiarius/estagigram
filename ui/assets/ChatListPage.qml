@@ -127,7 +127,7 @@ Container {
                             text: ListItemData.last_msg_preview
                             textStyle.fontSize: FontSize.Small
                             opacity: 0.78
-                            maxLines: 1
+                            multiline: false
                         }
                     }
 

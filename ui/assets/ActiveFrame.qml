@@ -40,13 +40,13 @@ SceneCover {
             textStyle.fontWeight: FontWeight.Bold
             textStyle.color: Color.White
             topMargin: 18
-            maxLines: 1
+            multiline: false
         }
         Label {
             text: activeFrameCtrl.lastPreview
             textStyle.color: Color.create("#CFD8DC")
             textStyle.fontSize: FontSize.Small
-            maxLines: 2
+            autoSize.maxLineCount: 2
             multiline: true
         }
     }

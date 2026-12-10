@@ -9,17 +9,21 @@ NavigationPane {
 
     function openConversation(chatId, chatTitle) {
         activeChatId = chatId
-        activeChatTitle = chatTitle
+        activeChatTitle = chatTitle ? chatTitle : ("Chat " + chatId)
         messageModel.openChat(chatId)
         var page = conversationDef.createObject(rootNav)
-        page.chatTitle = chatTitle
+        page.chatTitle = activeChatTitle
         page.chatId = chatId
+        page.searchInChatRequested.connect(rootNav.openSearch)
         rootNav.push(page)
         keyFilter.currentScreen = "conversation"
     }
 
-    function openSearch() {
+    function openSearch(targetChatId) {
+        searchCtrl.clearResults()
         var page = searchDef.createObject(rootNav)
+        page.chatId = targetChatId ? targetChatId : 0
+        page.chatSelected.connect(rootNav.openConversation)
         rootNav.push(page)
         keyFilter.currentScreen = "other"
     }
@@ -31,10 +35,8 @@ NavigationPane {
     }
 
     onTopChanged: {
-        if (page === chatListPage) {
-            keyFilter.currentScreen = "chat_list"
-        } else if (page === loginPage) {
-            keyFilter.currentScreen = "other"
+        if (page === homePage) {
+            keyFilter.currentScreen = (authCtrl.state === "ready") ? "chat_list" : "other"
         }
     }
 
@@ -48,8 +50,10 @@ NavigationPane {
             if (authCtrl.state === "ready") {
                 keyFilter.currentScreen = "chat_list"
                 chatModel.refreshFromEngine()
-            } else if (authCtrl.state === "closed" || authCtrl.state === "wait_phone") {
-                rootNav.popTo(loginPage)
+            } else if (authCtrl.state === "closed" ||
+                       authCtrl.state === "wait_phone" ||
+                       authCtrl.state === "wait_api_credentials") {
+                rootNav.navigateTo(homePage)
                 keyFilter.currentScreen = "other"
             }
         }
@@ -91,28 +95,36 @@ NavigationPane {
     ]
 
     Page {
-        id: loginPage
-        visible: authCtrl.state !== "ready"
-        LoginPage {
-            onOpenProxyRequested: {
-                openSettings()
-            }
-        }
-    }
+        id: homePage
+        Container {
+            layout: DockLayout {}
+            horizontalAlignment: HorizontalAlignment.Fill
+            verticalAlignment: VerticalAlignment.Fill
 
-    Page {
-        id: chatListPage
-        visible: authCtrl.state === "ready"
-        ChatListPage {
-            id: chatListView
-            onChatSelected: {
-                openConversation(chatId, chatTitle)
+            LoginPage {
+                id: loginView
+                visible: authCtrl.state !== "ready"
+                horizontalAlignment: HorizontalAlignment.Fill
+                verticalAlignment: VerticalAlignment.Fill
+                onOpenProxyRequested: {
+                    openSettings()
+                }
             }
-            onSearchRequested: {
-                openSearch()
-            }
-            onSettingsRequested: {
-                openSettings()
+
+            ChatListPage {
+                id: chatListView
+                visible: authCtrl.state === "ready"
+                horizontalAlignment: HorizontalAlignment.Fill
+                verticalAlignment: VerticalAlignment.Fill
+                onChatSelected: {
+                    openConversation(chatId, chatTitle)
+                }
+                onSearchRequested: {
+                    openSearch(0)
+                }
+                onSettingsRequested: {
+                    openSettings()
+                }
             }
         }
     }

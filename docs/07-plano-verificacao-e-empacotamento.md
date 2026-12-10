@@ -35,10 +35,11 @@ Seguindo a separação arquitetural definida na Fase 2, a verificação do **Est
 | **`TC-UNIT-UI-01..04`** | `ModelLogic` | Lógica portável de atualização incremental dos modelos de chats, mensagens e contadores de Active Frame. | RF-03, RF-04, RF-07, RF-12 |
 | **`TC-UNIT-KEYS-01`** | `ShortcutRouter` | Bloqueio de atalhos de letra única quando compositor tem foco; `Enter`/`Shift+Enter`. | RNF-05 |
 | **`TC-UNIT-SEC-01`** | `IpcAuth` | Recusa de conexão sem token válido e rejeição de quadros inválidos/excedentes. | RNF-06 |
+| **`TC-UNIT-TDLIB-01`** | `TdlibTranslator` (`TC_UNIT_TDLIB_TRANSLATOR`) | Tradução bidirecional de JSON TDLib `v1.8.71` (`setTdlibParameters`, entidades UTF-16, wrappers `inputPhoto`/`Video`/`Document`/`VoiceNote`, waveform 5-bit, `FLOOD_WAIT_X`, `wait_api_credentials`). | RF-01..RF-16 |
 
 ### 2.2 Testes de Integração (`tests/integration/`)
-- **`TC-INT-IPC-01` / `TC-INT-IPC-02`:** Cliente e servidor IPC reais sobre loopback `127.0.0.1` validando handshake `auth.hello`, eventos push e comando `hub.quick_reply`.
-- **`TC-INT-TDLIB-01`:** Máquina de estados da camada `TdlibAdapter` contra *mock* assíncrono de JSON TDLib (login, 2FA, recebimento, edição, deleção, pastas e troca de rede).
+- **`TC-INT-IPC-01` / `TC-INT-IPC-02` / `TC_INT_ENGINE_IPC_E2E`:** Cliente e servidor IPC reais sobre loopback `127.0.0.1` validando handshake `auth.hello`, fluxo completo **Caminho B** (`wait_api_credentials` -> `auth.set_api_credentials` -> persistência `0600` em `telegram_api.json` -> restauração após reinício), erro `API_ID_INVALID`, `media.download`, eventos push e comando `hub.quick_reply`.
+- **`TC-INT-TDLIB-01`:** Máquina de estados e tradutor TDLib validados contra eventos JSON assíncronos simulados (login, 2FA, recebimento, edição, deleção, pastas e troca de rede).
 - **`TC-INT-AUTH-01..02`, `TC-INT-MSG-01..03`, `TC-INT-MEDIA-01`, `TC-INT-SEARCH-01`, `TC-INT-NET-01`, `TC-INT-FOLDERS-01`:** Suíte opcional parametrizada via `ESTAGIGRAM_USE_TEST_DC=1` para validação ponta a ponta no **Telegram Test DC** quando `ESTAGIGRAM_API_ID` / `ESTAGIGRAM_API_HASH` estiverem definidos.
 
 ---
@@ -77,7 +78,7 @@ O script de empacotamento executa dentro do container Docker (`linux/amd64`):
 | **`TC-Q5-PROC-01`** | Lançamento inicial e verificação de processos ativos | `pidin \| grep -i estagigram` e `slog2info \| grep -i navigator` | `libestagigram.so` e `estagigramd` ativos; zero erro de timeout BPS (< 6 s). |
 | **`TC-Q5-PERF-01`** | Medição de *cold start* com cache local ≥ 50 chats | Cronômetro / log de startup entre toque no ícone e render da `ChatListPage` | Tempo total **≤ 3,0 s** (`RNF-01`). |
 | **`TC-Q5-MEM-01`** | Consumo de RAM em uso contínuo e chat com mídias | `hogs -n -s 2` e `pidin mem` no terminal do Q5 | UI ≤ 150 MB típico (teto 220 MB); `estagigramd` ≤ 30 MB (perfil restrito) ou ≤ 128 MB com `authman-rlimit` (`RNF-02`). |
-| **`TC-Q5-AUTH-01..02`** | Login por SMS/sessão, senha 2FA e logout | Execução interativa em `LoginPage` e `SettingsPage` | Sessão autenticada e restaurada ao reabrir app; logout limpa credenciais. |
+| **`TC-Q5-AUTH-01..02`** | Configuração inicial `api_id`/`api_hash` (Caminho B), login por SMS/sessão, senha 2FA e logout | Execução interativa em `LoginPage` (`my.telegram.org` na 1ª abertura -> telefone -> código -> 2FA) e `SettingsPage` | `data/telegram_api.json` salvo em `0600`; sessão autenticada e restaurada ao reabrir app; logout limpa credenciais. |
 | **`TC-Q5-CHATLIST-01..02`** | Chats fixados, mudo, pastas e contador de não lidas | Navegação nas abas de pastas e recebimento de mensagem remota | Ordenação correta, badges atualizados e zero truncamento em 720×720. |
 | **`TC-Q5-MSG-01..03`** | Formatação, reply, forward, edit, delete e lazy loading | Operações completas em grupo ativo com > 500 mensagens | Rolagem fluida e sincronia exata com cliente Telegram Desktop/Android. |
 | **`TC-Q5-MEDIA-01..02`** | Envio/download de foto, documento (`shared`), sticker WebP e web preview | `FilePicker` em `/accounts/1000/shared` e compartilhamento de app externo | Mídias enviadas, recebidas e abertas sem perda de transparência WebP. |
@@ -90,3 +91,32 @@ O script de empacotamento executa dentro do container Docker (`linux/amd64`):
 | **`TC-Q5-OFFLINE-01`** | Envio em Modo Avião e entrega ao reconectar | Redigir 3 mensagens offline, fechar UI, reabrir e ligar Wi-Fi | Mensagens persistem na `outbox_queue` e chegam na ordem correta. |
 | **`TC-Q5-UI-01`** | Atalhos QWERTY (`T`, `B`, `S`, `R`, `E`, `F`, `N`, `Enter`/`Shift+Enter`) e Temas Claro/Escuro | Navegação completa sem tocar na tela quando aplicável + troca em Ajustes | Nenhum conflito ao digitar texto; tema alterna instantaneamente. |
 | **`TC-Q5-BAT-01`** | Monitoramento de bateria em segundo plano (Modo Tempo Real vs. Econômico) | Medição noturna (4–8 h) e `slog2info` | Zero polling curto; drenagem compatível com o perfil escolhido. |
+
+---
+
+## 5. Resultados Obtidos nas Fases 4 e 5 (Build Final ARMv7)
+
+### 5.1 Suíte CTest no Linux Host (`./scripts/build-host.sh`)
+- Resultado: **7/7 aprovados (100% tests passed, 0 failed)** em 2,35 s:
+  1. `TC_UNIT_JSON_AND_FRAMING`
+  2. `TC_UNIT_DATABASE_AND_FTS4`
+  3. `TC_UNIT_ENTITIES_AND_RETRY`
+  4. `TC_UNIT_CACHE_AND_CODECS`
+  5. `TC_UNIT_SHORTCUTS_AND_HUB`
+  6. `TC_UNIT_TDLIB_TRANSLATOR`
+  7. `TC_INT_ENGINE_IPC_E2E`
+
+### 5.2 Dependências Estáticas e Binários ARMv7 (`ENABLE_TDLIB=ON ./scripts/build-bb10.sh`)
+- **Dependências compiladas para QNX `armle-v7` em `build/bb10/prefix/`:**
+  - `TDLib v1.8.71` (`libtdjson_static.a`, `libtdjson_private.a`, `libtdclient.a`, `libtdcore.a`, `libtdapi.a`, `libtddb.a`, `libtdsqlite.a`, `libtde2e.a`, `libtdmtproto.a`, `libtdnet.a`, `libtdactor.a`, `libtdutils.a`)
+  - `OpenSSL 3.5.7` (`libssl.a`, `libcrypto.a`, com `-fvisibility=hidden`)
+  - `libogg 1.3.5` (`libogg.a`), `libopus 1.5.2` (`libopus.a`), `libwebp 1.4.0` (`libwebp.a`, `libsharpyuv.a`)
+- **`build/bb10/engine/estagigramd`:** ELF 32-bit LSB executable, ARM, EABI5 (`ldqnx.so.2`), *stripped*, **36 MB** (`36.789.848` bytes; dentro do teto de 45 MB).
+  - `readelf -d` (`NEEDED`): exclusivamente bibliotecas nativas do BB10 (`libsqlite3.so.1`, `libz.so.2`, `libsocket.so.3`, `libm.so.2`, `libbps.so.3`, `libc.so.3`), sem dependências externas dinâmicas de SSL/TDLib/codecs/`libc++`.
+- **`build/bb10/ui/libestagigram.so`:** ELF 32-bit LSB shared object, ARM, EABI5, *stripped*, **199 KB** (`202.980` bytes), exportando `00008ef8 T main`.
+
+### 5.3 Pacote `.bar` Não Assinado (`./scripts/package-bar.sh`)
+- **Arquivo gerado:** `build/bb10/com.estagiarius.estagigram.bar` (**14 MB**, 34 arquivos, `37.090.504` bytes descomprimidos).
+- **SHA-256:** `4d54acac41dee18d658ee0cebc86b9b61e93c5b7026a67abf6d0c5f5abc8e2a3`
+- **Conteúdo verificado (`unzip -l`):** `META-INF/MANIFEST.MF`, `native/bar-descriptor.xml`, `native/estagigramd`, `native/libestagigram.so`, `native/assets/*.qml`, `native/assets/cards/*.qml`, `native/res_hub/*.png`, ícones `86`/`90`/`96`/`110` e `splash-720x720.png`.
+

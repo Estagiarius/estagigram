@@ -44,10 +44,12 @@ public:
     // Folders
     bool upsertFolder(const ChatFolder& folder);
     bool setFolderChats(std::int64_t folder_id, const std::vector<std::int64_t>& chat_ids);
+    bool addChatToFolder(std::int64_t folder_id, std::int64_t chat_id);
     std::vector<ChatFolder> listFolders() const;
 
     // Users
     bool upsertUser(const User& user);
+    std::optional<User> getUser(std::int64_t user_id) const;
     std::vector<User> searchUsers(const std::string& query, int limit = 30) const;
 
     // Chats
@@ -65,6 +67,9 @@ public:
     bool upsertMessage(const Message& msg);
     std::optional<Message> getMessage(std::int64_t chat_id, std::int64_t msg_id) const;
     std::vector<Message> listMessages(std::int64_t chat_id, std::int64_t before_msg_id = 0, int limit = 50) const;
+    std::vector<Message> findMessagesByMediaFileId(std::int64_t file_id) const;
+    bool updateMessageMediaPaths(std::int64_t chat_id, std::int64_t msg_id,
+                                 const std::string& media_local_path, const std::string& media_thumb_path);
     bool updateMessageText(std::int64_t chat_id, std::int64_t msg_id,
                            const std::string& text_plain, const std::string& entities_json,
                            std::int64_t edited_at);

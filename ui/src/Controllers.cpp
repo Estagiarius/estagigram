@@ -11,6 +11,8 @@
 #include "estagigram/core/Mp4Probe.hpp"
 
 #include <bb/cascades/Application>
+#include <bb/cascades/ArrayDataModel>
+#include <bb/cascades/DataModel>
 #include <bb/cascades/ThemeSupport>
 #include <bb/cascades/VisualStyle>
 #include <bb/multimedia/AudioRecorder>
@@ -29,6 +31,10 @@ AuthController::AuthController(IpcClient* ipc, QObject* parent)
     , m_ipc(ipc)
     , m_state("wait_phone")
     , m_busy(false)
+    , m_hasApiCredentials(false)
+    , m_apiCredentialsEmbedded(false)
+    , m_apiId(0)
+    , m_useTestDc(false)
 {
     connect(m_ipc, SIGNAL(eventReceived(QString, QVariantMap)),
             this, SLOT(onEvent(QString, QVariantMap)));
@@ -42,8 +48,47 @@ void AuthController::requestState()
     m_lastReqId = m_ipc->sendCommand("auth.get_state");
 }
 
+void AuthController::submitApiCredentials(const QString& apiIdText, const QString& apiHash, bool useTestDc)
+{
+    if (!m_ipc || !m_ipc->isConnected()) {
+        m_errorMessage = "Aguarde a conexao com o servico em segundo plano.";
+        emit errorMessageChanged();
+        return;
+    }
+    bool okNum = false;
+    qint64 parsedId = apiIdText.trimmed().toLongLong(&okNum);
+    QString cleanHash = apiHash.trimmed();
+    if (!okNum || parsedId <= 0 || cleanHash.length() < 16) {
+        m_errorMessage = "Informe um API ID numerico valido e o API Hash de my.telegram.org.";
+        emit errorMessageChanged();
+        return;
+    }
+
+    m_errorMessage.clear();
+    emit errorMessageChanged();
+    m_busy = true;
+    emit busyChanged();
+
+    QVariantMap p;
+    p["api_id"] = parsedId;
+    p["api_hash"] = cleanHash;
+    p["use_test_dc"] = useTestDc;
+    m_credsReqId = m_ipc->sendCommand("auth.set_api_credentials", p);
+}
+
+void AuthController::resetApiCredentials()
+{
+    if (!m_ipc || !m_ipc->isConnected()) return;
+    m_errorMessage.clear();
+    emit errorMessageChanged();
+    m_busy = true;
+    emit busyChanged();
+    m_credsReqId = m_ipc->sendCommand("auth.clear_api_credentials");
+}
+
 void AuthController::submitPhone(const QString& phone)
 {
+    if (!m_ipc || !m_ipc->isConnected()) return;
     m_errorMessage.clear();
     emit errorMessageChanged();
     m_busy = true;
@@ -55,6 +100,7 @@ void AuthController::submitPhone(const QString& phone)
 
 void AuthController::submitCode(const QString& code)
 {
+    if (!m_ipc || !m_ipc->isConnected()) return;
     m_errorMessage.clear();
     emit errorMessageChanged();
     m_busy = true;
@@ -66,6 +112,7 @@ void AuthController::submitCode(const QString& code)
 
 void AuthController::submitPassword(const QString& password)
 {
+    if (!m_ipc || !m_ipc->isConnected()) return;
     m_errorMessage.clear();
     emit errorMessageChanged();
     m_busy = true;
@@ -77,6 +124,7 @@ void AuthController::submitPassword(const QString& password)
 
 void AuthController::logout(bool clearCache)
 {
+    if (!m_ipc || !m_ipc->isConnected()) return;
     QVariantMap p;
     p["clear_cache"] = clearCache;
     m_lastReqId = m_ipc->sendCommand("auth.logout", p);
@@ -87,9 +135,27 @@ void AuthController::onEvent(const QString& eventName, const QVariantMap& payloa
     if (eventName == "auth.state_changed") {
         m_state = payload.value("state", "wait_phone").toString();
         m_hint = payload.value("hint").toString();
+        if (payload.contains("has_api_credentials")) {
+            m_hasApiCredentials = payload.value("has_api_credentials").toBool();
+            m_apiCredentialsEmbedded = payload.value("api_credentials_embedded").toBool();
+            m_apiId = payload.value("api_id").toInt();
+            m_useTestDc = payload.value("use_test_dc").toBool();
+            emit apiCredentialsChanged();
+        }
         m_busy = false;
         emit busyChanged();
         emit stateChanged();
+    } else if (eventName == "auth.error") {
+        QString msg = payload.value("message", "Erro de autenticacao.").toString();
+        int retry = payload.value("retry_after_sec").toInt();
+        if (retry > 0) {
+            m_errorMessage = QString("%1 (aguarde %2s)").arg(msg).arg(retry);
+        } else {
+            m_errorMessage = msg;
+        }
+        m_busy = false;
+        emit busyChanged();
+        emit errorMessageChanged();
     } else if (eventName == "network.state_changed" && payload.value("state").toString() == "flood_wait") {
         m_errorMessage = QString("Aguarde %1s (FloodWait)").arg(payload.value("retry_after_sec").toInt());
         m_busy = false;
@@ -100,6 +166,34 @@ void AuthController::onEvent(const QString& eventName, const QVariantMap& payloa
 
 void AuthController::onResponse(const QString& reqId, bool ok, const QVariantMap& result, const QVariantMap& error)
 {
+    if (reqId == m_credsReqId) {
+        m_busy = false;
+        emit busyChanged();
+        if (!ok) {
+            m_errorMessage = error.value("message", "Falha nas credenciais da API.").toString();
+            emit errorMessageChanged();
+            return;
+        }
+        if (result.value("cleared").toBool()) {
+            m_hasApiCredentials = false;
+            m_apiId = 0;
+            m_useTestDc = false;
+            m_state = "wait_api_credentials";
+            emit apiCredentialsChanged();
+            emit stateChanged();
+        } else {
+            m_hasApiCredentials = true;
+            m_apiId = result.value("api_id").toInt();
+            m_useTestDc = result.value("use_test_dc").toBool();
+            if (result.contains("state")) {
+                m_state = result.value("state").toString();
+            }
+            emit apiCredentialsChanged();
+            emit stateChanged();
+        }
+        return;
+    }
+
     if (reqId != m_lastReqId) return;
     m_busy = false;
     emit busyChanged();
@@ -107,6 +201,13 @@ void AuthController::onResponse(const QString& reqId, bool ok, const QVariantMap
         m_errorMessage = error.value("message", "Erro de autenticacao.").toString();
         emit errorMessageChanged();
         return;
+    }
+    if (result.contains("has_api_credentials")) {
+        m_hasApiCredentials = result.value("has_api_credentials").toBool();
+        m_apiCredentialsEmbedded = result.value("api_credentials_embedded").toBool();
+        m_apiId = result.value("api_id").toInt();
+        m_useTestDc = result.value("use_test_dc").toBool();
+        emit apiCredentialsChanged();
     }
     if (result.contains("state")) {
         m_state = result.value("state").toString();
@@ -120,11 +221,17 @@ void AuthController::onResponse(const QString& reqId, bool ok, const QVariantMap
 SearchController::SearchController(IpcClient* ipc, QObject* parent)
     : QObject(parent)
     , m_ipc(ipc)
+    , m_resultsModel(new bb::cascades::ArrayDataModel(this))
 {
     connect(m_ipc, SIGNAL(eventReceived(QString, QVariantMap)),
             this, SLOT(onEvent(QString, QVariantMap)));
     connect(m_ipc, SIGNAL(responseReceived(QString, bool, QVariantMap, QVariantMap)),
             this, SLOT(onResponse(QString, bool, QVariantMap, QVariantMap)));
+}
+
+bb::cascades::DataModel* SearchController::resultsModel() const
+{
+    return m_resultsModel;
 }
 
 void SearchController::searchLocal(const QString& query)
@@ -154,10 +261,65 @@ void SearchController::searchGlobal(const QString& query)
     m_ipc->sendCommand("search.global", p);
 }
 
+void SearchController::clearResults()
+{
+    m_localChats.clear();
+    m_localMessages.clear();
+    m_globalChats.clear();
+    m_resultsModel->clear();
+    emit resultsChanged();
+    emit globalResultsChanged();
+}
+
+void SearchController::rebuildResultsModel()
+{
+    m_resultsModel->clear();
+    QVariantList rows;
+
+    for (int i = 0; i < m_localChats.size(); ++i) {
+        QVariantMap c = m_localChats.at(i).toMap();
+        QVariantMap row;
+        row["chat_id"] = c.value("chat_id");
+        row["msg_id"] = static_cast<qint64>(0);
+        row["title"] = c.value("title").toString();
+        QString uname = c.value("username").toString();
+        row["subtitle"] = uname.isEmpty() ? c.value("last_msg_preview").toString() : ("@" + uname);
+        row["badge"] = "Chat local";
+        rows.append(row);
+    }
+    for (int i = 0; i < m_globalChats.size(); ++i) {
+        QVariantMap c = m_globalChats.at(i).toMap();
+        QVariantMap row;
+        row["chat_id"] = c.value("chat_id");
+        row["msg_id"] = static_cast<qint64>(0);
+        row["title"] = c.value("title").toString();
+        QString uname = c.value("username").toString();
+        row["subtitle"] = uname.isEmpty() ? c.value("chat_type").toString() : ("@" + uname);
+        row["badge"] = "Global";
+        rows.append(row);
+    }
+    for (int i = 0; i < m_localMessages.size(); ++i) {
+        QVariantMap m = m_localMessages.at(i).toMap();
+        QVariantMap row;
+        row["chat_id"] = m.value("chat_id");
+        row["msg_id"] = m.value("msg_id");
+        QString sender = m.value("sender_name").toString();
+        row["title"] = sender.isEmpty() ? QString("Mensagem #%1").arg(m.value("msg_id").toLongLong()) : sender;
+        row["subtitle"] = m.value("text_plain").toString();
+        row["badge"] = "Mensagem";
+        rows.append(row);
+    }
+
+    if (!rows.isEmpty()) {
+        m_resultsModel->append(rows);
+    }
+}
+
 void SearchController::onEvent(const QString& eventName, const QVariantMap& payload)
 {
     if (eventName == "search.global_results") {
         m_globalChats = payload.value("items").toList();
+        rebuildResultsModel();
         emit globalResultsChanged();
     }
 }
@@ -167,6 +329,7 @@ void SearchController::onResponse(const QString& reqId, bool ok, const QVariantM
     if (!ok || reqId != m_localReqId) return;
     m_localChats = result.value("chats").toList();
     m_localMessages = result.value("messages").toList();
+    rebuildResultsModel();
     emit resultsChanged();
 }
 
@@ -371,9 +534,20 @@ void MediaController::sendAttachment(qint64 chatId, const QString& filePath, con
     if (!m_ipc || !m_ipc->isConnected() || filePath.isEmpty()) return;
     QVariantMap p;
     p["chat_id"] = chatId;
-    p["text"] = caption.isEmpty() ? QString("[Anexo: %1]").arg(filePath) : caption;
+    p["text"] = caption.trimmed();
     p["media_local_path"] = filePath;
     m_ipc->sendCommand("messages.send", p);
+}
+
+void MediaController::downloadMedia(qint64 chatId, qint64 msgId, qint64 fileId)
+{
+    if (!m_ipc || !m_ipc->isConnected() || fileId <= 0) return;
+    QVariantMap p;
+    p["chat_id"] = chatId;
+    p["msg_id"] = msgId;
+    p["file_id"] = fileId;
+    p["priority"] = 24;
+    m_ipc->sendCommand("media.download", p);
 }
 
 QVariantMap MediaController::probeVideoFile(const QString& localPath)

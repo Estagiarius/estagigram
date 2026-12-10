@@ -324,7 +324,10 @@ bool Database::setFolderChats(std::int64_t folder_id, const std::vector<std::int
     if (ok) {
         for (std::int64_t cid : chat_ids) {
             StmtGuard ins;
-            if (sqlite3_prepare_v2(db_, "INSERT OR IGNORE INTO chat_folder_items(folder_id, chat_id) VALUES(?1, ?2);", -1, ins.addr(), nullptr) != SQLITE_OK) {
+            if (sqlite3_prepare_v2(db_,
+                    "INSERT OR IGNORE INTO chat_folder_items(folder_id, chat_id) "
+                    "SELECT ?1, chat_id FROM chats WHERE chat_id = ?2;",
+                    -1, ins.addr(), nullptr) != SQLITE_OK) {
                 ok = false;
                 break;
             }
@@ -338,6 +341,21 @@ bool Database::setFolderChats(std::int64_t folder_id, const std::vector<std::int
     }
     execSqlLocked(ok ? "COMMIT;" : "ROLLBACK;");
     return ok;
+}
+
+bool Database::addChatToFolder(std::int64_t folder_id, std::int64_t chat_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || folder_id <= 0 || chat_id == 0) return false;
+    StmtGuard ins;
+    if (sqlite3_prepare_v2(db_,
+            "INSERT OR IGNORE INTO chat_folder_items(folder_id, chat_id) "
+            "SELECT ?1, chat_id FROM chats WHERE chat_id = ?2;",
+            -1, ins.addr(), nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int64(ins.get(), 1, folder_id);
+    sqlite3_bind_int64(ins.get(), 2, chat_id);
+    return sqlite3_step(ins.get()) == SQLITE_DONE;
 }
 
 std::vector<ChatFolder> Database::listFolders() const {
@@ -389,6 +407,33 @@ bool Database::upsertUser(const User& u) {
     bindText(st.get(), 8, u.avatar_local_path);
     bindText(st.get(), 9, u.status_text);
     return sqlite3_step(st.get()) == SQLITE_DONE;
+}
+
+std::optional<User> Database::getUser(std::int64_t user_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return std::nullopt;
+    StmtGuard st;
+    if (sqlite3_prepare_v2(db_,
+            "SELECT user_id, first_name, last_name, username, phone, is_contact, is_bot, avatar_local_path, status_text "
+            "FROM users WHERE user_id = ?1;",
+            -1, st.addr(), nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(st.get(), 1, user_id);
+    if (sqlite3_step(st.get()) == SQLITE_ROW) {
+        User u;
+        u.user_id = sqlite3_column_int64(st.get(), 0);
+        u.first_name = colText(st.get(), 1);
+        u.last_name = colText(st.get(), 2);
+        u.username = colText(st.get(), 3);
+        u.phone = colText(st.get(), 4);
+        u.is_contact = sqlite3_column_int(st.get(), 5) != 0;
+        u.is_bot = sqlite3_column_int(st.get(), 6) != 0;
+        u.avatar_local_path = colText(st.get(), 7);
+        u.status_text = colText(st.get(), 8);
+        return u;
+    }
+    return std::nullopt;
 }
 
 std::vector<User> Database::searchUsers(const std::string& query, int limit) const {
@@ -669,9 +714,16 @@ bool Database::upsertMessage(const Message& m) {
     {
         StmtGuard upd;
         const char* usql =
-            "UPDATE messages SET client_uuid=?3, sender_id=?4, sender_name=?5, is_outgoing=?6, content_type=?7, "
+            "UPDATE messages SET "
+            "client_uuid = CASE WHEN ?3 <> '' THEN ?3 ELSE client_uuid END, "
+            "sender_id=?4, "
+            "sender_name = CASE WHEN ?5 <> '' THEN ?5 ELSE sender_name END, "
+            "is_outgoing=?6, content_type=?7, "
             "text_plain=?8, entities_json=?9, reply_to_msg_id=?10, reply_preview_text=?11, forward_from_name=?12, "
-            "is_edited=?13, send_state=?14, media_file_id=?15, media_local_path=?16, media_thumb_path=?17, "
+            "is_edited=?13, send_state=?14, "
+            "media_file_id = CASE WHEN ?15 > 0 THEN ?15 ELSE media_file_id END, "
+            "media_local_path = CASE WHEN ?16 <> '' THEN ?16 ELSE media_local_path END, "
+            "media_thumb_path = CASE WHEN ?17 <> '' THEN ?17 ELSE media_thumb_path END, "
             "media_mime=?18, media_file_name=?19, media_size_bytes=?20, media_duration_sec=?21, media_width=?22, "
             "media_height=?23, voice_waveform_json=?24, web_preview_url=?25, web_preview_title=?26, "
             "web_preview_desc=?27, web_preview_thumb=?28, edited_at=?30 WHERE chat_id=?1 AND msg_id=?2;";
@@ -749,6 +801,46 @@ std::vector<Message> Database::listMessages(std::int64_t chat_id, std::int64_t b
     return out;
 }
 
+std::vector<Message> Database::findMessagesByMediaFileId(std::int64_t file_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Message> out;
+    if (!db_ || file_id <= 0) return out;
+    StmtGuard st;
+    const char* sql =
+        "SELECT id, chat_id, msg_id, client_uuid, sender_id, sender_name, is_outgoing, content_type, "
+        "text_plain, entities_json, reply_to_msg_id, reply_preview_text, forward_from_name, is_edited, send_state, "
+        "media_file_id, media_local_path, media_thumb_path, media_mime, media_file_name, media_size_bytes, "
+        "media_duration_sec, media_width, media_height, voice_waveform_json, web_preview_url, web_preview_title, "
+        "web_preview_desc, web_preview_thumb, created_at, edited_at "
+        "FROM messages WHERE media_file_id = ?1;";
+    if (sqlite3_prepare_v2(db_, sql, -1, st.addr(), nullptr) != SQLITE_OK) return out;
+    sqlite3_bind_int64(st.get(), 1, file_id);
+    while (sqlite3_step(st.get()) == SQLITE_ROW) {
+        out.push_back(readMessageRow(st.get()));
+    }
+    return out;
+}
+
+bool Database::updateMessageMediaPaths(std::int64_t chat_id, std::int64_t msg_id,
+                                       const std::string& media_local_path, const std::string& media_thumb_path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return false;
+    StmtGuard st;
+    if (sqlite3_prepare_v2(db_,
+            "UPDATE messages SET "
+            "media_local_path = CASE WHEN ?1 <> '' THEN ?1 ELSE media_local_path END, "
+            "media_thumb_path = CASE WHEN ?2 <> '' THEN ?2 ELSE media_thumb_path END "
+            "WHERE chat_id = ?3 AND msg_id = ?4;",
+            -1, st.addr(), nullptr) != SQLITE_OK) {
+        return false;
+    }
+    bindText(st.get(), 1, media_local_path);
+    bindText(st.get(), 2, media_thumb_path);
+    sqlite3_bind_int64(st.get(), 3, chat_id);
+    sqlite3_bind_int64(st.get(), 4, msg_id);
+    return sqlite3_step(st.get()) == SQLITE_DONE;
+}
+
 bool Database::updateMessageText(std::int64_t chat_id, std::int64_t msg_id,
                                  const std::string& text_plain, const std::string& entities_json,
                                  std::int64_t edited_at) {
@@ -788,17 +880,37 @@ bool Database::reconcileLocalMessage(std::int64_t chat_id, const std::string& cl
                                      std::int64_t server_msg_id, SendState state) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return false;
-    StmtGuard st;
-    if (sqlite3_prepare_v2(db_,
-            "UPDATE messages SET msg_id = ?1, send_state = ?2 WHERE chat_id = ?3 AND client_uuid = ?4;",
-            -1, st.addr(), nullptr) != SQLITE_OK) {
-        return false;
+    if (!execSqlLocked("BEGIN IMMEDIATE;")) return false;
+    bool ok = true;
+    {
+        StmtGuard del;
+        if (sqlite3_prepare_v2(db_,
+                "DELETE FROM messages WHERE chat_id = ?1 AND msg_id = ?2 AND client_uuid <> ?3;",
+                -1, del.addr(), nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(del.get(), 1, chat_id);
+            sqlite3_bind_int64(del.get(), 2, server_msg_id);
+            bindText(del.get(), 3, client_uuid);
+            ok = sqlite3_step(del.get()) == SQLITE_DONE;
+        } else {
+            ok = false;
+        }
     }
-    sqlite3_bind_int64(st.get(), 1, server_msg_id);
-    bindText(st.get(), 2, sendStateToString(state));
-    sqlite3_bind_int64(st.get(), 3, chat_id);
-    bindText(st.get(), 4, client_uuid);
-    return sqlite3_step(st.get()) == SQLITE_DONE;
+    if (ok) {
+        StmtGuard st;
+        if (sqlite3_prepare_v2(db_,
+                "UPDATE messages SET msg_id = ?1, send_state = ?2 WHERE chat_id = ?3 AND client_uuid = ?4;",
+                -1, st.addr(), nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(st.get(), 1, server_msg_id);
+            bindText(st.get(), 2, sendStateToString(state));
+            sqlite3_bind_int64(st.get(), 3, chat_id);
+            bindText(st.get(), 4, client_uuid);
+            ok = sqlite3_step(st.get()) == SQLITE_DONE;
+        } else {
+            ok = false;
+        }
+    }
+    execSqlLocked(ok ? "COMMIT;" : "ROLLBACK;");
+    return ok;
 }
 
 bool Database::deleteMessages(std::int64_t chat_id, const std::vector<std::int64_t>& msg_ids) {

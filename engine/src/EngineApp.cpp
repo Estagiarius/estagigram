@@ -11,10 +11,14 @@
 #include "estagigram/core/RetryPolicy.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <fcntl.h>
 #include <filesystem>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace estagigram::engine {
@@ -28,6 +32,43 @@ core::Json makeError(const std::string& code, const std::string& msg, int retry_
     if (retry_after > 0) err["retry_after_sec"] = retry_after;
     wrap["error"] = std::move(err);
     return wrap;
+}
+
+std::string trimAscii(const std::string& s) {
+    std::size_t b = 0;
+    while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    std::size_t e = s.size();
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string fileExtLower(const std::string& path) {
+    auto slash = path.find_last_of('/');
+    auto dot = path.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {};
+    return toLowerAscii(path.substr(dot));
+}
+
+core::ContentType detectContentTypeForPath(const std::string& path) {
+    std::string ext = fileExtLower(path);
+    if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") return core::ContentType::Photo;
+    if (ext == ".mp4" || ext == ".mov" || ext == ".mkv") return core::ContentType::Video;
+    if (ext == ".ogg" || ext == ".oga") return core::ContentType::Voice;
+    if (ext == ".webp") return core::ContentType::Sticker;
+    return core::ContentType::Document;
+}
+
+bool isValidApiHash(const std::string& h) {
+    if (h.size() < 16 || h.size() > 64) return false;
+    for (char c : h) {
+        if (!std::isalnum(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
 }
 
 core::Json chatToJson(const core::Chat& c) {
@@ -72,6 +113,7 @@ core::Json messageToJson(const core::Message& m) {
     j["forward_from_name"] = m.forward_from_name;
     j["is_edited"] = m.is_edited;
     j["send_state"] = core::sendStateToString(m.send_state);
+    j["media_file_id"] = m.media_file_id;
     j["media_local_path"] = m.media_local_path;
     j["media_thumb_path"] = m.media_thumb_path;
     j["media_mime"] = m.media_mime;
@@ -99,14 +141,93 @@ EngineApp::~EngineApp() {
     stop();
 }
 
+void EngineApp::loadRuntimeApiCredentials() {
+    FILE* f = std::fopen(api_config_path_.c_str(), "rb");
+    if (!f) return;
+    std::string raw;
+    char buf[512];
+    std::size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+        raw.append(buf, n);
+        if (raw.size() > 8192) break;
+    }
+    std::fclose(f);
+
+    auto parsed = core::Json::parse(raw);
+    if (!parsed || !parsed->isObject()) return;
+    int aid = static_cast<int>(parsed->getInt("api_id", 0));
+    std::string ahash = trimAscii(parsed->getString("api_hash"));
+    if (aid > 0 && isValidApiHash(ahash)) {
+        opts_.api_id = aid;
+        opts_.api_hash = ahash;
+        if (parsed->contains("use_test_dc")) {
+            opts_.use_test_dc = parsed->getBool("use_test_dc", false);
+        }
+    }
+}
+
+bool EngineApp::saveRuntimeApiCredentials(int api_id, const std::string& api_hash, bool use_test_dc) {
+    if (api_config_path_.empty()) return false;
+    core::Json j = core::Json::object();
+    j["api_id"] = api_id;
+    j["api_hash"] = api_hash;
+    j["use_test_dc"] = use_test_dc;
+    std::string data = j.dump(2) + "\n";
+
+    std::string tmp = api_config_path_ + ".tmp";
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    std::size_t off = 0;
+    bool ok = true;
+    while (off < data.size()) {
+        ssize_t w = ::write(fd, data.data() + off, data.size() - off);
+        if (w <= 0) {
+            ok = false;
+            break;
+        }
+        off += static_cast<std::size_t>(w);
+    }
+    ::fchmod(fd, 0600);
+    ::close(fd);
+    if (!ok || ::rename(tmp.c_str(), api_config_path_.c_str()) != 0) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    ::chmod(api_config_path_.c_str(), 0600);
+    return true;
+}
+
+void EngineApp::ensureChatExistsForMessage(std::int64_t chat_id) {
+    if (chat_id == 0 || db_.getChat(chat_id)) return;
+    core::Chat placeholder;
+    placeholder.chat_id = chat_id;
+    placeholder.chat_type = (chat_id < 0) ? "supergroup" : "private";
+    placeholder.title = "Conversa " + std::to_string(chat_id);
+    db_.upsertChat(placeholder);
+    if (tg_) {
+        core::Json req = core::Json::object();
+        req["@type"] = "getChat";
+        req["chat_id"] = chat_id;
+        tg_->send(req);
+    }
+}
+
 bool EngineApp::start(const EngineOptions& opts, std::string* error) {
     stop();
     opts_ = opts;
+    opts_.api_hash = trimAscii(opts_.api_hash);
+    opts_.api_credentials_embedded = (opts_.api_id > 0 && isValidApiHash(opts_.api_hash));
 
     std::error_code ec;
     std::filesystem::create_directories(opts_.data_dir, ec);
     std::filesystem::create_directories(opts_.data_dir + "/files", ec);
     std::filesystem::create_directories(opts_.data_dir + "/logs", ec);
+
+    api_config_path_ = opts_.data_dir + "/telegram_api.json";
+    if (!opts_.api_credentials_embedded) {
+        loadRuntimeApiCredentials();
+    }
 
     std::string db_path = opts_.data_dir + "/estagigram.db";
     if (!db_.open(db_path, error)) {
@@ -118,6 +239,11 @@ bool EngineApp::start(const EngineOptions& opts, std::string* error) {
     outbox_->recoverInFlight();
 
     power_mode_ = core::powerModeFromString(db_.getSettingOr("power_mode", "realtime"));
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        auth_state_ = (opts_.api_id > 0 && isValidApiHash(opts_.api_hash)) ? "wait_phone" : "wait_api_credentials";
+        auth_hint_.clear();
+    }
 
     token_ = core::IpcFraming::generateHexToken(32);
     if (!ipc_.start(token_, [this](int cid, const std::string& m, const core::Json& p) {
@@ -281,9 +407,15 @@ void EngineApp::dispatchOutboxItem(const core::OutboxItem& item) {
         req["text_plain"] = payload->getString("text_plain");
         req["entities_json"] = payload->getString("entities_json", "[]");
         req["reply_to_msg_id"] = payload->getInt("reply_to_msg_id", 0);
+        req["action_type"] = item.action_type;
         if (payload->contains("media_local_path")) {
             req["media_local_path"] = payload->getString("media_local_path");
-            req["action_type"] = item.action_type;
+        }
+        if (payload->contains("duration_sec")) {
+            req["duration_sec"] = payload->getInt("duration_sec", 0);
+        }
+        if (payload->contains("voice_waveform_json")) {
+            req["voice_waveform_json"] = payload->getString("voice_waveform_json", "[]");
         }
         tg_->send(req);
     } else if (item.action_type == "edit_text") {
@@ -305,6 +437,15 @@ void EngineApp::dispatchOutboxItem(const core::OutboxItem& item) {
         req["revoke"] = payload->getBool("for_everyone", false);
         tg_->send(req);
         outbox_->markCompleted(item.client_uuid);
+    } else if (item.action_type == "forward_msgs") {
+        core::Json req = core::Json::object();
+        req["@type"] = "forwardMessages";
+        req["@extra"] = item.client_uuid;
+        req["chat_id"] = item.chat_id;
+        req["from_chat_id"] = payload->getInt("from_chat_id");
+        req["msg_id"] = payload->getInt("msg_id");
+        tg_->send(req);
+        outbox_->markCompleted(item.client_uuid);
     }
 }
 
@@ -324,6 +465,8 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
             r["network_state"] = network_state_;
             r["power_mode"] = core::powerModeToString(power_mode_);
         }
+        r["has_api_credentials"] = (opts_.api_id > 0 && !opts_.api_hash.empty());
+        r["api_credentials_embedded"] = opts_.api_credentials_embedded;
         r["hub_available"] = (hub_ && hub_->isAvailable());
         r["clients"] = ipc_.authenticatedClientCount();
         r["pending_outbox"] = static_cast<int>(db_.listAllPendingOutbox().size());
@@ -335,15 +478,110 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         std::lock_guard<std::mutex> lock(state_mutex_);
         r["state"] = auth_state_;
         r["hint"] = auth_hint_;
+        r["has_api_credentials"] = (opts_.api_id > 0 && !opts_.api_hash.empty());
+        r["api_credentials_embedded"] = opts_.api_credentials_embedded;
+        r["api_id"] = opts_.api_id;
+        r["use_test_dc"] = opts_.use_test_dc;
+        return r;
+    }
+
+    if (method == "auth.set_api_credentials") {
+        if (opts_.api_credentials_embedded) {
+            return makeError("EMBEDDED_CREDENTIALS", "Este build ja possui API ID/Hash embutidos.");
+        }
+        std::int64_t parsed_id = 0;
+        const auto& id_val = params.get("api_id");
+        if (id_val.isInt() || id_val.isNumber()) {
+            parsed_id = id_val.asInt();
+        } else if (id_val.isString()) {
+            std::string id_str = trimAscii(id_val.asString());
+            if (!id_str.empty()) {
+                char* endp = nullptr;
+                long long v = std::strtoll(id_str.c_str(), &endp, 10);
+                if (endp && *endp == '\0') parsed_id = static_cast<std::int64_t>(v);
+            }
+        }
+        std::string api_hash = trimAscii(params.getString("api_hash"));
+        bool use_test_dc = params.getBool("use_test_dc", false);
+        if (parsed_id <= 0 || parsed_id > 2147483647LL || !isValidApiHash(api_hash)) {
+            return makeError("INVALID_API_CREDENTIALS",
+                             "Informe um API ID numerico valido e um API Hash (16..64 caracteres) de my.telegram.org.");
+        }
+        if (!saveRuntimeApiCredentials(static_cast<int>(parsed_id), api_hash, use_test_dc)) {
+            return makeError("STORAGE_ERROR", "Nao foi possivel gravar telegram_api.json.");
+        }
+        opts_.api_id = static_cast<int>(parsed_id);
+        opts_.api_hash = api_hash;
+        opts_.use_test_dc = use_test_dc;
+
+        if (tg_) {
+            core::Json req = core::Json::object();
+            req["@type"] = "configureApiCredentials";
+            req["api_id"] = opts_.api_id;
+            req["api_hash"] = opts_.api_hash;
+            req["use_test_dc"] = opts_.use_test_dc;
+            tg_->send(req);
+        }
+
+        core::Json r = core::Json::object();
+        r["saved"] = true;
+        r["api_id"] = opts_.api_id;
+        r["use_test_dc"] = opts_.use_test_dc;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            r["state"] = auth_state_;
+        }
+        return r;
+    }
+
+    if (method == "auth.clear_api_credentials") {
+        if (opts_.api_credentials_embedded) {
+            return makeError("EMBEDDED_CREDENTIALS", "As credenciais da API estao fixas neste build.");
+        }
+        if (!api_config_path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(api_config_path_, ec);
+        }
+        opts_.api_id = 0;
+        opts_.api_hash.clear();
+        opts_.use_test_dc = false;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            auth_state_ = "wait_api_credentials";
+            auth_hint_.clear();
+        }
+        if (tg_) {
+            core::Json req = core::Json::object();
+            req["@type"] = "configureApiCredentials";
+            req["api_id"] = 0;
+            req["api_hash"] = "";
+            req["use_test_dc"] = false;
+            tg_->send(req);
+        }
+        core::Json ev = core::Json::object();
+        ev["state"] = "wait_api_credentials";
+        ev["has_api_credentials"] = false;
+        ev["api_credentials_embedded"] = false;
+        ev["api_id"] = 0;
+        ev["use_test_dc"] = false;
+        ipc_.broadcastEvent("auth.state_changed", ev);
+
+        core::Json r = core::Json::object();
+        r["cleared"] = true;
+        r["state"] = "wait_api_credentials";
         return r;
     }
 
     if (method == "auth.set_phone") {
-        std::string phone = params.getString("phone");
+        std::string phone = trimAscii(params.getString("phone"));
         if (phone.empty()) return makeError("INVALID_PHONE", "Informe o numero de telefone com DDI.");
+        if (opts_.api_id <= 0 || opts_.api_hash.empty()) {
+            return makeError("MISSING_API_CREDENTIALS", "Configure o API ID e API Hash antes de informar o telefone.");
+        }
         core::Json req = core::Json::object();
         req["@type"] = "setAuthenticationPhoneNumber";
         req["phone_number"] = phone;
+        req["@extra"] = "auth:set_phone";
         if (tg_) tg_->send(req);
         core::Json r = core::Json::object();
         r["submitted"] = true;
@@ -351,10 +589,12 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
     }
 
     if (method == "auth.check_code") {
-        std::string code = params.getString("code");
+        std::string code = trimAscii(params.getString("code"));
+        if (code.empty()) return makeError("INVALID_CODE", "Informe o codigo de verificacao.");
         core::Json req = core::Json::object();
         req["@type"] = "checkAuthenticationCode";
         req["code"] = code;
+        req["@extra"] = "auth:check_code";
         if (tg_) tg_->send(req);
         core::Json r = core::Json::object();
         r["submitted"] = true;
@@ -366,6 +606,7 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         core::Json req = core::Json::object();
         req["@type"] = "checkAuthenticationPassword";
         req["password"] = pwd;
+        req["@extra"] = "auth:check_password";
         if (tg_) tg_->send(req);
         core::Json r = core::Json::object();
         r["submitted"] = true;
@@ -433,6 +674,13 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         std::int64_t cid = params.getInt("chat_id");
         bool pinned = params.getBool("pinned", true);
         db_.setChatPinned(cid, pinned);
+        if (tg_) {
+            core::Json req = core::Json::object();
+            req["@type"] = "toggleChatIsPinned";
+            req["chat_id"] = cid;
+            req["is_pinned"] = pinned;
+            tg_->send(req);
+        }
         if (auto ch = db_.getChat(cid)) ipc_.broadcastEvent("chat.updated", chatToJson(*ch));
         return core::Json::object();
     }
@@ -441,6 +689,13 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         std::int64_t cid = params.getInt("chat_id");
         bool muted = params.getBool("muted", true);
         db_.setChatMuted(cid, muted);
+        if (tg_) {
+            core::Json req = core::Json::object();
+            req["@type"] = "setChatNotificationSettings";
+            req["chat_id"] = cid;
+            req["muted"] = muted;
+            tg_->send(req);
+        }
         if (auto ch = db_.getChat(cid)) ipc_.broadcastEvent("chat.updated", chatToJson(*ch));
         return core::Json::object();
     }
@@ -450,6 +705,14 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         auto ch = db_.getChat(cid);
         std::int64_t max_id = params.getInt("max_msg_id", ch ? ch->last_msg_id : 0);
         db_.markChatRead(cid, max_id);
+        if (tg_ && max_id > 0) {
+            core::Json req = core::Json::object();
+            req["@type"] = "viewMessages";
+            req["chat_id"] = cid;
+            req["msg_id"] = max_id;
+            req["force_read"] = true;
+            tg_->send(req);
+        }
         if (auto updated = db_.getChat(cid)) {
             syncChatToHub(*updated, false);
             ipc_.broadcastEvent("chat.updated", chatToJson(*updated));
@@ -464,6 +727,16 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         auto msgs = db_.listMessages(cid, before_id, limit);
         core::Json arr = core::Json::array();
         for (const auto& m : msgs) arr.pushBack(messageToJson(m));
+        if (tg_ && params.getBool("sync_remote", true)) {
+            core::Json req = core::Json::object();
+            req["@type"] = "getChatHistory";
+            req["chat_id"] = cid;
+            req["from_message_id"] = before_id;
+            req["offset"] = 0;
+            req["limit"] = limit;
+            req["only_local"] = false;
+            tg_->send(req);
+        }
         core::Json r = core::Json::object();
         r["messages"] = std::move(arr);
         return r;
@@ -472,8 +745,11 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
     if (method == "messages.send" || method == "hub.quick_reply" || method == "voice.send_wav") {
         std::int64_t cid = params.getInt("chat_id");
         if (cid == 0) return makeError("INVALID_CHAT", "chat_id obrigatorio.");
+        ensureChatExistsForMessage(cid);
+
         std::string raw_text = params.getString("text");
         std::string wav_path = params.getString("wav_path");
+        std::string req_media = params.getString("media_local_path");
         std::string uuid = params.getString("client_uuid");
         if (uuid.empty()) uuid = core::IpcFraming::generateHexToken(12);
 
@@ -502,6 +778,10 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
             action_type = "send_voice";
             ctype = core::ContentType::Voice;
             media_path = ogg_path;
+        } else if (!req_media.empty()) {
+            action_type = "send_media";
+            media_path = req_media;
+            ctype = detectContentTypeForPath(media_path);
         }
 
         auto fmt = core::EntityFormatter::parseMarkdown(raw_text);
@@ -531,7 +811,8 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         db_.upsertMessage(m);
 
         if (auto ch = db_.getChat(cid)) {
-            ch->last_msg_preview = (ctype == core::ContentType::Voice) ? "[Mensagem de voz]" : fmt.text_plain;
+            ch->last_msg_preview = (ctype == core::ContentType::Voice) ? "[Mensagem de voz]"
+                : (!media_path.empty() && fmt.text_plain.empty() ? "[Midia]" : fmt.text_plain);
             ch->last_msg_date = m.created_at;
             ch->last_msg_is_out = true;
             ch->last_msg_send_state = core::SendState::Sending;
@@ -551,6 +832,8 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         payload["entities_json"] = ent_json;
         payload["reply_to_msg_id"] = m.reply_to_msg_id;
         if (!media_path.empty()) payload["media_local_path"] = media_path;
+        if (duration > 0) payload["duration_sec"] = duration;
+        if (waveform != "[]") payload["voice_waveform_json"] = waveform;
 
         core::OutboxItem oi;
         oi.client_uuid = uuid;
@@ -628,6 +911,8 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         std::int64_t msg_id = params.getInt("msg_id");
         auto orig = db_.getMessage(from_cid, msg_id);
         if (!orig) return makeError("MSG_NOT_FOUND", "Mensagem original nao encontrada.");
+        ensureChatExistsForMessage(to_cid);
+
         core::Message fwd = *orig;
         fwd.chat_id = to_cid;
         {
@@ -646,16 +931,43 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         core::OutboxItem oi;
         oi.client_uuid = fwd.client_uuid;
         oi.chat_id = to_cid;
-        oi.action_type = "send_text";
-        core::Json pl = core::Json::object();
-        pl["text_plain"] = fwd.text_plain;
-        pl["entities_json"] = fwd.entities_json;
-        oi.payload_json = pl.dump();
+        if (from_cid != 0 && msg_id > 0) {
+            oi.action_type = "forward_msgs";
+            core::Json pl = core::Json::object();
+            pl["from_chat_id"] = from_cid;
+            pl["msg_id"] = msg_id;
+            oi.payload_json = pl.dump();
+        } else {
+            oi.action_type = "send_text";
+            core::Json pl = core::Json::object();
+            pl["text_plain"] = fwd.text_plain;
+            pl["entities_json"] = fwd.entities_json;
+            oi.payload_json = pl.dump();
+        }
         outbox_->enqueue(oi);
         drainOutboxOnce();
 
         core::Json r = core::Json::object();
         r["local_msg_id"] = fwd.msg_id;
+        return r;
+    }
+
+    if (method == "media.download") {
+        std::int64_t fid = params.getInt("file_id", 0);
+        int prio = static_cast<int>(params.getInt("priority", 16));
+        if (fid <= 0) {
+            return makeError("INVALID_FILE_ID", "file_id obrigatorio para download.");
+        }
+        if (tg_) {
+            core::Json req = core::Json::object();
+            req["@type"] = "downloadFile";
+            req["file_id"] = fid;
+            req["priority"] = prio;
+            tg_->send(req);
+        }
+        core::Json r = core::Json::object();
+        r["requested"] = true;
+        r["file_id"] = fid;
         return r;
     }
 
@@ -721,13 +1033,48 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
         }
         db_.upsertProxy(p);
         if (p.is_enabled) db_.enableProxy(p.proxy_id);
+        if (tg_ && p.is_enabled) {
+            core::Json req = core::Json::object();
+            req["@type"] = "addProxy";
+            req["server"] = p.server;
+            req["port"] = p.port;
+            req["proxy_type"] = p.proxy_type;
+            req["username"] = p.username;
+            req["secret_or_password"] = p.secret_or_password;
+            req["is_enabled"] = true;
+            tg_->send(req);
+        }
         return core::Json::object();
     }
 
     if (method == "proxy.enable") {
         std::int64_t pid = params.getInt("proxy_id", 0);
-        if (pid <= 0) db_.disableAllProxies();
-        else db_.enableProxy(pid);
+        if (pid <= 0) {
+            db_.disableAllProxies();
+            if (tg_) {
+                core::Json req = core::Json::object();
+                req["@type"] = "disableProxy";
+                tg_->send(req);
+            }
+        } else {
+            db_.enableProxy(pid);
+            if (tg_) {
+                for (const auto& p : db_.listProxies()) {
+                    if (p.proxy_id == pid) {
+                        core::Json req = core::Json::object();
+                        req["@type"] = "addProxy";
+                        req["server"] = p.server;
+                        req["port"] = p.port;
+                        req["proxy_type"] = p.proxy_type;
+                        req["username"] = p.username;
+                        req["secret_or_password"] = p.secret_or_password;
+                        req["is_enabled"] = true;
+                        tg_->send(req);
+                        break;
+                    }
+                }
+            }
+        }
         return core::Json::object();
     }
 
@@ -783,6 +1130,45 @@ core::Json EngineApp::handleCommand(int /*client_id*/, const std::string& method
 void EngineApp::handleBackendUpdate(const core::Json& u) {
     std::string type = u.getString("@type");
 
+    auto parseNormalizedMessage = [&](const core::Json& j) -> core::Message {
+        core::Message m;
+        m.chat_id = j.getInt("chat_id");
+        m.msg_id = j.getInt("msg_id");
+        m.client_uuid = j.getString("client_uuid");
+        m.sender_id = j.getInt("sender_id");
+        m.sender_name = j.getString("sender_name");
+        m.is_outgoing = j.getBool("is_outgoing", false);
+        m.content_type = core::contentTypeFromString(j.getString("content_type", "text"));
+        m.text_plain = j.getString("text_plain");
+        m.entities_json = j.getString("entities_json", "[]");
+        if (m.entities_json.empty()) m.entities_json = "[]";
+        m.reply_to_msg_id = j.getInt("reply_to_msg_id", 0);
+        m.reply_preview_text = j.getString("reply_preview_text");
+        m.forward_from_name = j.getString("forward_from_name");
+        m.is_edited = j.getBool("is_edited", false);
+        m.send_state = core::sendStateFromString(j.getString("send_state", "sent"));
+        m.media_file_id = j.getInt("media_file_id", 0);
+        m.media_local_path = j.getString("media_local_path");
+        m.media_thumb_path = j.getString("media_thumb_path");
+        m.media_mime = j.getString("media_mime");
+        m.media_file_name = j.getString("media_file_name");
+        m.media_size_bytes = j.getInt("media_size_bytes", 0);
+        m.media_duration_sec = static_cast<int>(j.getInt("media_duration_sec", 0));
+        m.media_width = static_cast<int>(j.getInt("media_width", 0));
+        m.media_height = static_cast<int>(j.getInt("media_height", 0));
+        m.voice_waveform_json = j.getString("voice_waveform_json", "[]");
+        if (m.voice_waveform_json.empty()) m.voice_waveform_json = "[]";
+        m.web_preview_url = j.getString("web_preview_url");
+        m.web_preview_title = j.getString("web_preview_title");
+        m.web_preview_desc = j.getString("web_preview_desc");
+        m.created_at = j.getInt("created_at", static_cast<std::int64_t>(std::time(nullptr)));
+        m.edited_at = j.getInt("edited_at", 0);
+        if (m.content_type == core::ContentType::Unsupported && m.text_plain.empty()) {
+            m.text_plain = core::EntityFormatter::unsupportedFallbackText();
+        }
+        return m;
+    };
+
     if (type == "updateAuthorizationState") {
         std::string st = u.getString("state");
         std::string hint = u.getString("hint");
@@ -806,8 +1192,25 @@ void EngineApp::handleBackendUpdate(const core::Json& u) {
             core::Json ev = core::Json::object();
             ev["state"] = st;
             if (!hint.empty()) ev["hint"] = hint;
+            ev["has_api_credentials"] = (opts_.api_id > 0 && !opts_.api_hash.empty());
+            ev["api_credentials_embedded"] = opts_.api_credentials_embedded;
+            ev["api_id"] = opts_.api_id;
+            ev["use_test_dc"] = opts_.use_test_dc;
             ipc_.broadcastEvent("auth.state_changed", ev);
         }
+        return;
+    }
+
+    if (type == "updateUser") {
+        core::User usr;
+        usr.user_id = u.getInt("user_id");
+        usr.first_name = u.getString("first_name");
+        usr.last_name = u.getString("last_name");
+        usr.username = u.getString("username");
+        usr.phone = u.getString("phone");
+        usr.is_contact = u.getBool("is_contact", false);
+        usr.is_bot = u.getBool("is_bot", false);
+        if (usr.user_id != 0) db_.upsertUser(usr);
         return;
     }
 
@@ -824,52 +1227,218 @@ void EngineApp::handleBackendUpdate(const core::Json& u) {
         return;
     }
 
+    if (type == "updateChatFoldersList") {
+        for (const auto& jf : u.get("folders").asArray()) {
+            core::ChatFolder f;
+            f.folder_id = jf.getInt("folder_id");
+            f.title = jf.getString("title");
+            f.sort_index = static_cast<int>(jf.getInt("sort_index", 0));
+            if (f.folder_id > 0) db_.upsertFolder(f);
+        }
+        ipc_.broadcastEvent("folders.updated", u);
+        return;
+    }
+
+    if (type == "updateChatFolderMembership") {
+        db_.addChatToFolder(u.getInt("folder_id"), u.getInt("chat_id"));
+        return;
+    }
+
     if (type == "updateNewChat") {
         core::Chat c;
+        if (auto existing = db_.getChat(u.getInt("chat_id"))) {
+            c = *existing;
+        }
         c.chat_id = u.getInt("chat_id");
-        c.chat_type = u.getString("chat_type", "private");
-        c.title = u.getString("title");
-        c.username = u.getString("username");
-        c.is_pinned = u.getBool("is_pinned", false);
-        c.is_muted = u.getBool("is_muted", false);
-        c.unread_count = static_cast<int>(u.getInt("unread_count", 0));
-        c.last_msg_id = u.getInt("last_msg_id", 0);
-        c.last_msg_preview = u.getString("last_msg_preview");
-        c.last_msg_date = u.getInt("last_msg_date", 0);
-        c.sort_order = u.getInt("sort_order", 0);
+        c.chat_type = u.getString("chat_type", c.chat_type.empty() ? "private" : c.chat_type);
+        c.title = u.getString("title", c.title);
+        if (u.contains("username") && !u.getString("username").empty()) c.username = u.getString("username");
+        c.is_pinned = u.getBool("is_pinned", c.is_pinned);
+        c.is_muted = u.getBool("is_muted", c.is_muted);
+        c.unread_count = static_cast<int>(u.getInt("unread_count", c.unread_count));
+        if (u.contains("last_msg_id")) c.last_msg_id = u.getInt("last_msg_id", c.last_msg_id);
+        if (u.contains("last_msg_preview")) c.last_msg_preview = u.getString("last_msg_preview");
+        if (u.contains("last_msg_sender")) c.last_msg_sender = u.getString("last_msg_sender");
+        if (u.contains("last_msg_date")) c.last_msg_date = u.getInt("last_msg_date", c.last_msg_date);
+        if (u.contains("last_msg_is_out")) c.last_msg_is_out = u.getBool("last_msg_is_out", false);
+        if (u.contains("last_msg_send_state")) c.last_msg_send_state = core::sendStateFromString(u.getString("last_msg_send_state", "sent"));
+        if (u.contains("read_inbox_max_id")) c.read_inbox_max_id = std::max(c.read_inbox_max_id, u.getInt("read_inbox_max_id", 0));
+        if (u.contains("read_outbox_max_id")) c.read_outbox_max_id = std::max(c.read_outbox_max_id, u.getInt("read_outbox_max_id", 0));
+        if (u.contains("sort_order")) c.sort_order = u.getInt("sort_order", c.sort_order);
+        db_.upsertChat(c);
+        for (const auto& fid : u.get("folder_ids").asArray()) {
+            db_.addChatToFolder(fid.asInt(), c.chat_id);
+        }
+        syncChatToHub(c, false);
+        ipc_.broadcastEvent("chat.updated", chatToJson(c));
+        return;
+    }
+
+    if (type == "updateChatPatch") {
+        std::int64_t cid = u.getInt("chat_id");
+        if (cid == 0) return;
+        core::Chat c;
+        if (auto existing = db_.getChat(cid)) {
+            c = *existing;
+        } else {
+            c.chat_id = cid;
+            c.chat_type = (cid < 0) ? "supergroup" : "private";
+            c.title = "Conversa " + std::to_string(cid);
+        }
+        if (u.contains("title")) c.title = u.getString("title");
+        if (u.contains("is_pinned")) c.is_pinned = u.getBool("is_pinned", c.is_pinned);
+        if (u.contains("is_muted")) c.is_muted = u.getBool("is_muted", c.is_muted);
+        if (u.contains("sort_order")) c.sort_order = u.getInt("sort_order", c.sort_order);
+        if (u.contains("last_msg_id")) c.last_msg_id = u.getInt("last_msg_id", c.last_msg_id);
+        if (u.contains("last_msg_preview")) c.last_msg_preview = u.getString("last_msg_preview");
+        if (u.contains("last_msg_sender")) c.last_msg_sender = u.getString("last_msg_sender");
+        if (u.contains("last_msg_date")) c.last_msg_date = u.getInt("last_msg_date", c.last_msg_date);
+        if (u.contains("last_msg_is_out")) c.last_msg_is_out = u.getBool("last_msg_is_out", c.last_msg_is_out);
+        if (u.contains("last_msg_send_state")) c.last_msg_send_state = core::sendStateFromString(u.getString("last_msg_send_state", "sent"));
         db_.upsertChat(c);
         syncChatToHub(c, false);
         ipc_.broadcastEvent("chat.updated", chatToJson(c));
         return;
     }
 
-    if (type == "updateNewMessage") {
-        core::Message m;
-        m.chat_id = u.getInt("chat_id");
-        m.msg_id = u.getInt("msg_id");
-        m.sender_id = u.getInt("sender_id");
-        m.sender_name = u.getString("sender_name");
-        m.is_outgoing = u.getBool("is_outgoing", false);
-        m.content_type = core::contentTypeFromString(u.getString("content_type", "text"));
-        m.text_plain = u.getString("text_plain");
-        if (m.content_type == core::ContentType::Unsupported && m.text_plain.empty()) {
-            m.text_plain = core::EntityFormatter::unsupportedFallbackText();
-        }
-        m.created_at = u.getInt("created_at", static_cast<std::int64_t>(std::time(nullptr)));
-        db_.upsertMessage(m);
-
-        if (auto ch = db_.getChat(m.chat_id)) {
-            ch->last_msg_id = m.msg_id;
-            ch->last_msg_preview = m.text_plain;
-            ch->last_msg_sender = m.sender_name;
-            ch->last_msg_date = m.created_at;
-            ch->last_msg_is_out = m.is_outgoing;
-            if (!m.is_outgoing) ch->unread_count += 1;
+    if (type == "updateChatReadInbox") {
+        std::int64_t cid = u.getInt("chat_id");
+        if (auto ch = db_.getChat(cid)) {
+            ch->read_inbox_max_id = std::max(ch->read_inbox_max_id, u.getInt("last_read_inbox_message_id"));
+            ch->unread_count = static_cast<int>(u.getInt("unread_count", 0));
             db_.upsertChat(*ch);
-            syncChatToHub(*ch, !m.is_outgoing && !ch->is_muted);
+            syncChatToHub(*ch, false);
             ipc_.broadcastEvent("chat.updated", chatToJson(*ch));
         }
-        ipc_.broadcastEvent("message.added", messageToJson(m));
+        return;
+    }
+
+    if (type == "updateNewMessage") {
+        core::Message m = parseNormalizedMessage(u);
+        ensureChatExistsForMessage(m.chat_id);
+        db_.upsertMessage(m);
+
+        bool suppress_unread = u.getBool("suppress_unread_increment", false);
+        if (!suppress_unread) {
+            if (auto ch = db_.getChat(m.chat_id)) {
+                bool is_newer = (m.msg_id > ch->last_msg_id);
+                ch->last_msg_id = std::max(ch->last_msg_id, m.msg_id);
+                if (!m.text_plain.empty()) {
+                    ch->last_msg_preview = m.text_plain;
+                } else if (m.content_type == core::ContentType::Photo) {
+                    ch->last_msg_preview = "[Foto]";
+                } else if (m.content_type == core::ContentType::Video) {
+                    ch->last_msg_preview = "[Video]";
+                } else if (m.content_type == core::ContentType::Voice) {
+                    ch->last_msg_preview = "[Mensagem de voz]";
+                } else if (m.content_type == core::ContentType::Document) {
+                    ch->last_msg_preview = "[Documento: " + m.media_file_name + "]";
+                }
+                ch->last_msg_sender = m.sender_name;
+                ch->last_msg_date = std::max(ch->last_msg_date, m.created_at);
+                ch->last_msg_is_out = m.is_outgoing;
+                if (!m.is_outgoing && is_newer) ch->unread_count += 1;
+                db_.upsertChat(*ch);
+                syncChatToHub(*ch, !m.is_outgoing && !ch->is_muted && is_newer);
+                ipc_.broadcastEvent("chat.updated", chatToJson(*ch));
+            }
+            ipc_.broadcastEvent("message.added", messageToJson(m));
+        }
+        return;
+    }
+
+    if (type == "updateHistoryMessages") {
+        std::int64_t cid = u.getInt("chat_id");
+        if (cid == 0) return;
+        ensureChatExistsForMessage(cid);
+        const auto& raw_msgs = u.get("messages").asArray();
+        core::Json arr = core::Json::array();
+        // TDLib getChatHistory retorna da mais recente para a mais antiga; invertendo ficam cronologicas
+        for (auto it = raw_msgs.rbegin(); it != raw_msgs.rend(); ++it) {
+            core::Message m = parseNormalizedMessage(*it);
+            db_.upsertMessage(m);
+            arr.pushBack(messageToJson(m));
+        }
+        core::Json ev = core::Json::object();
+        ev["chat_id"] = cid;
+        ev["messages"] = std::move(arr);
+        ipc_.broadcastEvent("messages.history_updated", ev);
+        return;
+    }
+
+    if (type == "updateFileReady") {
+        std::int64_t fid = u.getInt("file_id");
+        std::string local_path = u.getString("local_path");
+        std::int64_t sz = u.getInt("size_bytes", 0);
+        if (fid <= 0 || local_path.empty()) return;
+
+        std::error_code ec;
+        if (sz <= 0 && std::filesystem::exists(local_path, ec)) {
+            sz = static_cast<std::int64_t>(std::filesystem::file_size(local_path, ec));
+        }
+
+        std::string ext = fileExtLower(local_path);
+        std::string converted_thumb;
+        std::string final_media = local_path;
+        std::string cache_kind = "media";
+
+        if (ext == ".webp" && std::filesystem::exists(local_path, ec)) {
+            std::string png_path = local_path + ".png";
+            if (core::WebpCodec::convertWebpToPng(local_path, png_path)) {
+                converted_thumb = png_path;
+                cache_kind = "sticker";
+            }
+        } else if ((ext == ".ogg" || ext == ".oga") && std::filesystem::exists(local_path, ec)) {
+            std::string wav_path = local_path + ".wav";
+            if (core::OpusCodec::decodeOggOpusToWav(local_path, wav_path)) {
+                final_media = wav_path;
+                cache_kind = "voice";
+            }
+        }
+
+        if (cache_) {
+            core::MediaCacheEntry entry;
+            entry.cache_key = "td_file_" + std::to_string(fid);
+            entry.media_kind = cache_kind;
+            entry.local_path = final_media;
+            entry.size_bytes = sz;
+            cache_->registerFile(entry);
+        }
+
+        std::vector<std::pair<std::int64_t, std::int64_t>> updated_keys;
+        for (const auto& t : u.get("targets").asArray()) {
+            std::int64_t cid = t.getInt("chat_id");
+            std::int64_t mid = t.getInt("msg_id");
+            std::string kind = t.getString("kind");
+            if (cid == 0 || mid == 0) continue;
+            if (kind == "thumb") {
+                std::string tp = !converted_thumb.empty() ? converted_thumb : final_media;
+                db_.updateMessageMediaPaths(cid, mid, "", tp);
+            } else if (kind == "sticker") {
+                db_.updateMessageMediaPaths(cid, mid, local_path, !converted_thumb.empty() ? converted_thumb : local_path);
+            } else {
+                db_.updateMessageMediaPaths(cid, mid, final_media, converted_thumb);
+            }
+            updated_keys.emplace_back(cid, mid);
+        }
+
+        for (const auto& m : db_.findMessagesByMediaFileId(fid)) {
+            if (m.content_type == core::ContentType::Sticker) {
+                db_.updateMessageMediaPaths(m.chat_id, m.msg_id, local_path,
+                                            !converted_thumb.empty() ? converted_thumb : local_path);
+            } else {
+                db_.updateMessageMediaPaths(m.chat_id, m.msg_id, final_media, converted_thumb);
+            }
+            updated_keys.emplace_back(m.chat_id, m.msg_id);
+        }
+
+        std::sort(updated_keys.begin(), updated_keys.end());
+        updated_keys.erase(std::unique(updated_keys.begin(), updated_keys.end()), updated_keys.end());
+        for (const auto& kv : updated_keys) {
+            if (auto msg_opt = db_.getMessage(kv.first, kv.second)) {
+                ipc_.broadcastEvent("message.updated", messageToJson(*msg_opt));
+            }
+        }
         return;
     }
 
@@ -932,9 +1501,42 @@ void EngineApp::handleBackendUpdate(const core::Json& u) {
         int code = static_cast<int>(u.getInt("code"));
         std::string extra = u.getString("@extra");
         std::string msg = u.getString("message");
+        int retry_after = static_cast<int>(u.getInt("retry_after_sec", 0));
         std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+
+        bool is_auth_err = (extra.compare(0, 5, "auth:") == 0) ||
+                           (msg.find("API_ID") != std::string::npos) ||
+                           (msg.find("API_HASH") != std::string::npos) ||
+                           (msg.find("PHONE_") != std::string::npos) ||
+                           (msg.find("PASSWORD_") != std::string::npos);
+
+        if (is_auth_err) {
+            core::Json ev = core::Json::object();
+            ev["code"] = code;
+            ev["message"] = msg;
+            if (retry_after > 0) ev["retry_after_sec"] = retry_after;
+            ipc_.broadcastEvent("auth.error", ev);
+
+            if ((msg.find("API_ID_INVALID") != std::string::npos ||
+                 msg.find("API_HASH_INVALID") != std::string::npos) &&
+                !opts_.api_credentials_embedded) {
+                {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    auth_state_ = "wait_api_credentials";
+                }
+                core::Json st_ev = core::Json::object();
+                st_ev["state"] = "wait_api_credentials";
+                st_ev["has_api_credentials"] = (opts_.api_id > 0 && !opts_.api_hash.empty());
+                st_ev["api_credentials_embedded"] = false;
+                st_ev["api_id"] = opts_.api_id;
+                st_ev["use_test_dc"] = opts_.use_test_dc;
+                ipc_.broadcastEvent("auth.state_changed", st_ev);
+            }
+            return;
+        }
+
         if (code == 420 && !extra.empty() && outbox_) {
-            int retry_after = static_cast<int>(u.getInt("retry_after_sec", 5));
+            if (retry_after <= 0) retry_after = 5;
             core::OutboxItem dummy;
             dummy.client_uuid = extra;
             outbox_->markFloodWait(dummy, now, retry_after);

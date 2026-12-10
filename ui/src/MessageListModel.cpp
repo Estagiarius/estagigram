@@ -155,12 +155,51 @@ void MessageListModel::onEvent(const QString& eventName, const QVariantMap& payl
     if (payload.value("chat_id").toLongLong() != m_chatId) return;
 
     if (eventName == "message.added") {
+        qint64 mid = payload.value("msg_id").toLongLong();
+        if (mid > 0 && indexOfMessageId(mid) >= 0) {
+            int pos = indexOfMessageId(mid);
+            m_messages[pos] = payload;
+            QVariantList idx;
+            idx.append(pos);
+            emit itemUpdated(idx);
+            return;
+        }
         m_messages.append(payload);
         QVariantList idx;
         idx.append(m_messages.size() - 1);
         emit itemAdded(idx);
         emit countChanged();
         emit messageAppended();
+    } else if (eventName == "messages.history_updated") {
+        m_loadingOlder = false;
+        emit loadingOlderChanged(false);
+        QVariantList incoming = payload.value("messages").toList();
+        if (incoming.isEmpty()) return;
+
+        bool prepended = false;
+        for (int k = 0; k < incoming.size(); ++k) {
+            QVariantMap item = incoming.at(k).toMap();
+            qint64 mid = item.value("msg_id").toLongLong();
+            int existing = indexOfMessageId(mid);
+            if (existing >= 0) {
+                m_messages[existing] = item;
+            } else if (!m_messages.isEmpty() && mid > 0 && m_messages.first().value("msg_id").toLongLong() > mid) {
+                // Inserido ordenadamente por msg_id
+                int insertPos = 0;
+                while (insertPos < m_messages.size()) {
+                    qint64 curId = m_messages.at(insertPos).value("msg_id").toLongLong();
+                    if (curId <= 0 || curId > mid) break;
+                    ++insertPos;
+                }
+                m_messages.insert(insertPos, item);
+                prepended = true;
+            } else {
+                m_messages.append(item);
+            }
+        }
+        Q_UNUSED(prepended);
+        emit itemsChanged(bb::cascades::DataModelChangeType::Init);
+        emit countChanged();
     } else if (eventName == "message.updated") {
         qint64 mid = payload.value("msg_id").toLongLong();
         QString uuid = payload.value("client_uuid").toString();

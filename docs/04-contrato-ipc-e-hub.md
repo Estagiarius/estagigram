@@ -91,7 +91,7 @@ Conexões sem `auth.hello` válido nos primeiros **2.000 ms** são encerradas pe
 | Domínio | Métodos | Descrição e Requisitos Associados |
 | :--- | :--- | :--- |
 | **Conexão** | `auth.hello`, `engine.ping`, `engine.status` | Handshake do cliente (`role: "ui"` ou `"hub_card"`), heartbeat e métricas de memória/rede (`RNF-06`). |
-| **Autenticação** | `auth.get_state`, `auth.set_phone`, `auth.check_code`, `auth.resend_code`, `auth.check_password`, `auth.logout` | Fluxo completo de login SMS/sessão, 2FA SRP e logout seguro (`RF-01`, `RF-02`). |
+| **Autenticação** | `auth.get_state`, `auth.set_api_credentials`, `auth.clear_api_credentials`, `auth.set_phone`, `auth.check_code`, `auth.resend_code`, `auth.check_password`, `auth.logout` | Configuração única de `api_id`/`api_hash` em runtime (Caminho B), consulta estendida de estado (`state`, `api_id`, `api_credentials_configured`, `api_credentials_embedded`, `phone`, `use_test_dc`), fluxo de login SMS/sessão, 2FA SRP e logout seguro (`RF-01`, `RF-02`). |
 | **Chats e Pastas** | `chats.list`, `chats.get`, `chats.peek`, `chats.pin`, `chats.mute`, `chats.mark_read`, `folders.list` | Paginação da lista de conversas, pastas configuradas, fixar/silenciar e leitura rápida para Cards (`RF-03`, `RF-04`, `RF-16`). |
 | **Mensagens** | `messages.history`, `messages.send`, `messages.edit`, `messages.delete`, `messages.forward`, `messages.mark_read` | Lazy loading de histórico, envio com entidades/reply, edição, exclusão (`for_everyone: bool`) e encaminhamento (`RF-05`, `RF-06`, `RF-07`, `RNF-07`). |
 | **Mídia & Voz** | `media.download`, `media.cancel`, `media.send_photo`, `media.send_document`, `media.send_video`, `voice.send_wav` | Download sob demanda, codificação WAV → `.ogg/Opus` no engine, decodificação `.ogg/Opus` e `.webp` (`RF-08`, `RF-09`, `RF-13`). |
@@ -103,10 +103,12 @@ Conexões sem `auth.hello` válido nos primeiros **2.000 ms** são encerradas pe
 
 | Evento | Gatilho | Uso na UI / Active Frame / Cards |
 | :--- | :--- | :--- |
-| `auth.state_changed` | Transições TDLib (`wait_phone`, `wait_code`, `wait_password`, `ready`, `closed`) | Alterna entre `LoginPage` e `ChatListPage`. |
+| `auth.state_changed` | Transições TDLib (`wait_api_credentials`, `wait_phone`, `wait_code`, `wait_password`, `ready`, `closed`) | Alterna etapas de `LoginPage` (setup Caminho B, telefone, código, 2FA) e `ChatListPage`. |
+| `auth.error` | Falha de credenciais/login na TDLib (ex.: `API_ID_INVALID`, código inválido, erro de senha) | Exibe mensagem de erro na `LoginPage` e reabre ajuste de API quando aplicável. |
 | `chat.updated` | Nova última mensagem, alteração de `unread_count`, `is_pinned`, `is_muted` | Reordena `ChatListModel` e atualiza `ActiveFrame`. |
 | `folders.updated` | Atualização de filtros/pastas do usuário | Atualiza abas em `ChatListPage`. |
 | `message.added` / `message.updated` / `message.deleted` | Recebimento em tempo real, confirmação de envio (`sent`/`read`), edição/exclusão remota | Atualiza `MessageListModel` da conversa aberta. |
+| `messages.history_updated` | Resposta assíncrona de histórico remoto (`getChatHistory` em paginação antiga) | Dispara merge incremental de mensagens antigas em `MessageListModel`. |
 | `media.progress` / `media.ready` | Progresso de download/upload ou conclusão de conversão Opus/WebP/miniatura | Atualiza barra de progresso e renderiza imagem/sticker/áudio. |
 | `network.state_changed` | Mudança de conectividade (`offline`, `connecting`, `updating`, `ready`) ou `FLOOD_WAIT` | Banner de status na UI e política de reconexão. |
 | `engine.power_mode_changed` | Alteração entre `realtime`, `eco` e `on_demand` | Sincroniza estado em `SettingsPage`. |

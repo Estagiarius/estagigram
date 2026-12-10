@@ -12,6 +12,8 @@ Page {
     property string viewerImagePath: ""
     property string viewerVideoPath: ""
 
+    signal searchInChatRequested(variant chatId)
+
     function submitComposer() {
         var txt = composerField.text
         if (!txt || txt.trim() === "") return
@@ -29,12 +31,18 @@ Page {
 
     function openSelectedMedia(item) {
         if (!item) return
-        if (item.content_type === "photo" && item.media_local_path !== "") {
-            viewerImagePath = item.media_local_path
-            imageSheet.open()
-        } else if (item.content_type === "video" && item.media_local_path !== "") {
-            viewerVideoPath = item.media_local_path
-            videoSheet.open()
+        if (item.media_local_path && item.media_local_path !== "") {
+            if (item.content_type === "photo") {
+                viewerImagePath = item.media_local_path
+                imageSheet.open()
+            } else if (item.content_type === "video") {
+                viewerVideoPath = item.media_local_path
+                videoSheet.open()
+            } else if (item.content_type === "voice" || item.content_type === "document") {
+                mediaCtrl.openInSystemPlayer(item.media_local_path)
+            }
+        } else if (item.media_file_id && item.media_file_id > 0) {
+            mediaCtrl.downloadMedia(convPage.chatId, item.msg_id, item.media_file_id)
         }
     }
 
@@ -43,9 +51,7 @@ Page {
         acceptAction: ActionItem {
             title: "Busca"
             onTriggered: {
-                var sp = searchInChatDef.createObject(convPage)
-                sp.chatId = convPage.chatId
-                convPage.parent.push(sp)
+                searchInChatRequested(convPage.chatId)
             }
         }
     }
@@ -61,10 +67,6 @@ Page {
                     mediaCtrl.sendAttachment(convPage.chatId, selectedFiles[0], "")
                 }
             }
-        },
-        ComponentDefinition {
-            id: searchInChatDef
-            source: "asset:///SearchPage.qml"
         },
         Sheet {
             id: imageSheet
@@ -190,24 +192,40 @@ Page {
                             }
 
                             Label {
+                                visible: ListItemData.content_type === "photo" && (!ListItemData.media_local_path || ListItemData.media_local_path === "")
+                                text: "[Foto - toque para baixar em alta resolucao]"
+                                textStyle.fontSize: FontSize.XSmall
+                                textStyle.color: Color.create("#90CAF9")
+                            }
+
+                            Label {
                                 visible: ListItemData.content_type === "voice"
-                                text: "[Mensagem de voz - " + ListItemData.media_duration_sec + "s]"
+                                text: (ListItemData.media_local_path && ListItemData.media_local_path !== "")
+                                    ? ("[Mensagem de voz - " + ListItemData.media_duration_sec + "s (toque para ouvir)]")
+                                    : ("[Mensagem de voz - " + ListItemData.media_duration_sec + "s (toque para baixar)]")
                                 textStyle.fontWeight: FontWeight.Bold
                                 textStyle.color: Color.White
+                                multiline: true
                             }
 
                             Label {
                                 visible: ListItemData.content_type === "video"
-                                text: "[Video MP4/H.264 - toque para reproduzir]"
+                                text: (ListItemData.media_local_path && ListItemData.media_local_path !== "")
+                                    ? "[Video MP4/H.264 - toque para reproduzir]"
+                                    : "[Video - toque para baixar]"
                                 textStyle.fontWeight: FontWeight.Bold
                                 textStyle.color: Color.create("#81D4FA")
+                                multiline: true
                             }
 
                             Label {
                                 visible: ListItemData.content_type === "document"
-                                text: "[Documento: " + (ListItemData.media_file_name ? ListItemData.media_file_name : "arquivo") + "]"
+                                text: (ListItemData.media_local_path && ListItemData.media_local_path !== "")
+                                    ? ("[Documento: " + (ListItemData.media_file_name ? ListItemData.media_file_name : "arquivo") + " (abrir)]")
+                                    : ("[Documento: " + (ListItemData.media_file_name ? ListItemData.media_file_name : "arquivo") + " (toque para baixar)]")
                                 textStyle.fontWeight: FontWeight.Bold
                                 textStyle.color: Color.create("#A5D6A7")
+                                multiline: true
                             }
 
                             Label {
@@ -294,7 +312,7 @@ Page {
             Label {
                 text: replyBannerText
                 layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-                maxLines: 1
+                multiline: false
                 textStyle.color: Color.White
             }
             Button {

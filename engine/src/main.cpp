@@ -52,10 +52,18 @@ int main(int argc, char** argv) {
     (void)argv;
 
     const char* home_env = std::getenv("HOME");
-    std::string home = home_env ? home_env : ".";
-    std::string data_dir = home + "/data";
+    std::string home = (home_env && *home_env) ? home_env : ".";
+    while (home.size() > 1 && home.back() == '/') home.pop_back();
+    std::string data_dir;
     if (const char* override_dir = std::getenv("ESTAGIGRAM_DATA_DIR")) {
         data_dir = override_dir;
+    } else {
+#ifdef __QNXNTO__
+        data_dir = home;
+#else
+        bool ends_with_data = (home.size() >= 5 && home.compare(home.size() - 5, 5, "/data") == 0);
+        data_dir = ends_with_data ? home : (home + "/data");
+#endif
     }
 
 #ifdef __QNXNTO__
@@ -96,6 +104,7 @@ int main(int argc, char** argv) {
     opts.api_id = ESTAGIGRAM_API_ID_VALUE;
     opts.api_hash = ESTAGIGRAM_API_HASH_VALUE;
     opts.use_test_dc = (ESTAGIGRAM_USE_TEST_DC_VALUE != 0);
+    opts.api_credentials_embedded = (opts.api_id > 0 && !opts.api_hash.empty());
 
     std::string err;
     if (!app.start(opts, &err)) {

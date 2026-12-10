@@ -156,11 +156,23 @@ void MessageListModel::onEvent(const QString& eventName, const QVariantMap& payl
 
     if (eventName == "message.added") {
         qint64 mid = payload.value("msg_id").toLongLong();
-        if (mid > 0 && indexOfMessageId(mid) >= 0) {
-            int pos = indexOfMessageId(mid);
-            m_messages[pos] = payload;
+        QString uuid = payload.value("client_uuid").toString();
+        int existingPos = -1;
+        if (mid != 0) {
+            existingPos = indexOfMessageId(mid);
+        }
+        if (existingPos < 0 && !uuid.isEmpty()) {
+            for (int i = 0; i < m_messages.size(); ++i) {
+                if (m_messages.at(i).value("client_uuid").toString() == uuid) {
+                    existingPos = i;
+                    break;
+                }
+            }
+        }
+        if (existingPos >= 0) {
+            m_messages[existingPos] = payload;
             QVariantList idx;
-            idx.append(pos);
+            idx.append(existingPos);
             emit itemUpdated(idx);
             return;
         }

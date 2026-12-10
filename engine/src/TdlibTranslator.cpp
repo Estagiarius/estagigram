@@ -1233,6 +1233,13 @@ std::vector<core::Json> TdlibTranslator::translateIncoming(const core::Json& td_
     if (type == "updateNewMessage") {
         const auto& msg = td_upd.get("message");
         if (!msg.isObject()) return events;
+        const auto& ss = msg.get("sending_state");
+        if (msg.getBool("is_outgoing", false) && ss.isObject() &&
+            ss.getString("@type") == "messageSendingStatePending") {
+            // EngineApp ja inseriu e exibiu a mensagem otimista local (client_uuid);
+            // updateMessageSendSucceeded / Failed ira reconciliar para o msg_id final.
+            return events;
+        }
         core::Json ev = convertTdMessage(msg, follow_up_requests);
         ev["@type"] = "updateNewMessage";
         events.push_back(std::move(ev));

@@ -166,17 +166,45 @@ void ChatListModel::sortChats()
 void ChatListModel::upsertChatItem(const QVariantMap& chat)
 {
     qint64 cid = chat.value("chat_id").toLongLong();
+    int oldIdx = -1;
     for (int i = 0; i < m_items.size(); ++i) {
         if (m_items.at(i).value("chat_id").toLongLong() == cid) {
-            m_items[i] = chat;
-            sortChats();
-            emit itemsChanged(bb::cascades::DataModelChangeType::Init);
-            return;
+            oldIdx = i;
+            break;
         }
     }
-    m_items.append(chat);
-    sortChats();
-    emit itemsChanged(bb::cascades::DataModelChangeType::Init);
+
+    if (oldIdx >= 0) {
+        m_items[oldIdx] = chat;
+        bool leftOk = (oldIdx == 0) || !chatSortLess(chat, m_items.at(oldIdx - 1));
+        bool rightOk = (oldIdx + 1 >= m_items.size()) || !chatSortLess(m_items.at(oldIdx + 1), chat);
+        if (leftOk && rightOk) {
+            QVariantList idx;
+            idx.append(oldIdx);
+            emit itemUpdated(idx);
+            return;
+        }
+
+        m_items.removeAt(oldIdx);
+        QVariantList remIdx;
+        remIdx.append(oldIdx);
+        emit itemRemoved(remIdx);
+
+        QList<QVariantMap>::iterator it = std::lower_bound(m_items.begin(), m_items.end(), chat, chatSortLess);
+        int newIdx = static_cast<int>(it - m_items.begin());
+        m_items.insert(newIdx, chat);
+        QVariantList addIdx;
+        addIdx.append(newIdx);
+        emit itemAdded(addIdx);
+        return;
+    }
+
+    QList<QVariantMap>::iterator it = std::lower_bound(m_items.begin(), m_items.end(), chat, chatSortLess);
+    int insertIdx = static_cast<int>(it - m_items.begin());
+    m_items.insert(insertIdx, chat);
+    QVariantList addIdx;
+    addIdx.append(insertIdx);
+    emit itemAdded(addIdx);
     emit countChanged();
 }
 

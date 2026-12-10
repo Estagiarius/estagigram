@@ -1446,6 +1446,16 @@ void EngineApp::handleBackendUpdate(const core::Json& u) {
         std::int64_t cid = u.getInt("chat_id");
         std::string uuid = u.getString("client_uuid");
         std::int64_t sid = u.getInt("msg_id");
+        std::int64_t old_mid = u.getInt("old_msg_id", 0);
+        if (old_mid > 0 && old_mid != sid) {
+            db_.deleteMessages(cid, {old_mid});
+            core::Json del = core::Json::object();
+            del["chat_id"] = cid;
+            core::Json ids = core::Json::array();
+            ids.pushBack(old_mid);
+            del["msg_ids"] = std::move(ids);
+            ipc_.broadcastEvent("message.deleted", del);
+        }
         db_.reconcileLocalMessage(cid, uuid, sid, core::SendState::Sent);
         if (outbox_ && !uuid.empty()) outbox_->markCompleted(uuid);
         if (auto m = db_.getMessage(cid, sid)) {
